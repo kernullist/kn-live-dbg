@@ -11,7 +11,100 @@ import tempfile
 from image_claim_oracle import check_report, check_original_claim, unpack_recipe
 
 
+def check_dump_shapes(exe, fixtures, root, run, check, narrow):
+    inventory = json.loads(subprocess.check_output([exe, "--capabilities"], timeout=30))
+
+    def paths(domain, operation):
+        return next(row["address_paths"] for row in inventory["capabilities"]
+                    if (row["domain"], row["operation"], row["backend"]) == (domain, operation, "dump"))
+
+    decoder = "amd64_pe_highlow" if narrow else "amd64_pe_dir64"
+    image_path, = (entry for entry in paths("image", "capture_verification") if entry["decoder"] == decoder)
+    reader, = (entry for entry in paths("memory", "read_virtual") if entry["decoder"] == "raw_bytes")
+    check(image_path["basis"] == reader["basis"] == "captured_root_and_depth" and
+          image_path["reader"] == reader["reader"] == "dump_observation_source", "shared captured root contract")
+    check(image_path["decoded_field_bytes"] == (4 if narrow else 8) and image_path["descriptor_pointer_bytes"] == 8 and
+          image_path["direct_probe"] is None and reader["decoded_field_bytes"] is None and
+          reader["direct_probe"] == "saved_dump_range", "only raw bytes have a direct range probe")
+    reference = fixtures / ("highlow.exe" if narrow else "owned-image.exe")
+    original = reference.read_bytes()
+    prefix = "highlow" if narrow else "owned"
+    change_rva = 0x2002 if narrow else 0x2001
+    sha = lambda content: hashlib.sha256(content).hexdigest()
+    for suffix, levels, bits, base in ((".dmp", 4, 48, 0x180000000),
+                                      ("-5-user.dmp", 5, 57, 0x0010000180000000),
+                                      ("-5-kernel.dmp", 5, 57, 0xff10000180000000)):
+        name = prefix + suffix
+        raw = (fixtures / name).read_bytes()
+        # The two runs contain one page per table and four owned image pages.
+        start = 8192 + levels * 4096
+        check(len(raw) == start + 16384 and bits in image_path["virtual_bits"] and bits in reader["virtual_bits"],
+              "fixture geometry and declared virtual width")
+        expected = bytes.fromhex("2143563412309ca5") if narrow else (base + 0x1111).to_bytes(8, "little")
+        check(raw[start + 0x1ffc:start + 0x2004] == expected, "cross-page value and adjacent sentinels")
+        bad_case = root / (name + "-noncanonical")
+        invalid = 0x0010000180000000 if levels == 4 else 1 << 56
+        rejected = run("verify-image", reference, fixtures / name, f"{invalid:x}",
+                       "2000", "4096", bad_case, "/json", exit_code=1)
+        check(rejected["status"] == "failed" and rejected["result"] is None and not bad_case.exists(),
+              "noncanonical image address cannot publish even a reference")
+        for modified in (False, True):
+            folder = root / f"{name}-{int(modified)}"
+            folder.mkdir()
+            image, dump, case = folder / "input.exe", folder / "input.dmp", folder / "case"
+            content = bytearray(raw)
+            if modified:
+                content[start + change_rva] ^= 1
+            image.write_bytes(original)
+            dump.write_bytes(content)
+            sample = content[start + 0x1ffc:start + 0x2004]
+            report = json.loads(subprocess.check_output([
+                exe, "--capabilities", "--probe-dump", dump, "--header-sha256", sha(content[:8192]),
+                "--range", hex(base + 0x1ffc), "8", "--expect-sha256", sha(sample)], timeout=30))
+            probe = report["probe"]
+            check(probe["status"] == "read" and probe["initialization"]["selected_levels"] == levels and
+                  probe["sample_digest_comparison"] == "matched" and probe["sample_identity_revalidated"] is True,
+                  "explicit captured range has qualified paging depth and content")
+            observed, = (r["range_evidence"] for r in report["capabilities"] if "range_evidence" in r)
+            check(observed["virtual_address_bits"] == bits and observed["virtual_address"] == str(base + 0x1ffc) and
+                  observed["sample_sha256"] == sha(sample) and observed["captured_bytes"] == 8 and
+                  observed["unobserved_bytes"] == 0, "dump read preserves the whole address and byte count")
+            check(observed["translation_count"] == 2 and len(observed["translations"]) == 2 and
+                  all(t["entries_revalidated"] is True for t in observed["translations"]) and
+                  observed["charged_physical_reads"] == 4 * levels + 2 and
+                  observed["charged_physical_bytes"] == 32 * levels + 8, "both pages and repeated table reads charged")
+            check(observed["spans"] == [dict(range_offset=offset, requested_bytes=4, captured_bytes=4,
+                  state="complete", span_sha256=sha(sample[offset:offset + 4])) for offset in (0, 4)],
+                  "each half of the field agrees with the independent fixture")
+            capture = run("verify-image", image, dump, f"{base:x}", "2000", "4096", case, "/json")
+            image.unlink()
+            dump.unlink()
+            replay = run("replay-image", case, "/json")
+            payload = unpack_recipe(json.loads((case / "recipe.knverify").read_bytes()))["payload"]
+            check(payload["virtual_address_bits"] == str(bits) and payload["image_base"] == str(base) and
+                  payload["normalization"]["relocations"] == ([["8190", "4"]] if narrow else [["8188", "8"]]) and
+                  payload["normalization"]["machine"] == str(0x8664), "recipe retains descriptor and AMD64 relocation")
+            check(capture["status"] == "recorded" and capture["original_claim_recorded"] is True and
+                  replay["status"] == "replayed" and replay["result"] == capture["result"], "originals removed before replay")
+            result = replay["result"]
+            check(result["relocation_base"] == str(base) and result["compared_bytes"] == "4096" and
+                  result["changes"] == ([[str(change_rva), "1"]] if modified else []) and
+                  result["ownership"] == ("owned_modified" if modified else "owned_verified"),
+                  "post-relocation difference is exactly the controlled byte")
+            check(len(payload["reads"]) == (8 if modified else 7), "only a changed page needs a second content read")
+            for read in payload["reads"]:
+                offset = int(read["address"]) - base
+                length = int(read["length"])
+                check(0 <= offset < 16384 and 0 < length <= 16384 - offset and read["state"] == "complete" and
+                      read["source_id"] == payload["source_id"] and read["consistency"] == "offline_dump" and
+                      read["spans"] == [dict(address=read["address"], length=str(length), state="complete",
+                                            bytes=content[start + offset:start + offset + length].hex())],
+                      "every retained byte matches the original dump range")
+
+
 def main():
+    if not __debug__:
+        raise SystemExit("This check requires Python assertions.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--fixtures", type=Path, required=True)
@@ -50,6 +143,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="recipe-cli-", dir=fixtures) as temporary:
         root = Path(temporary)
+        for narrow in (False, True):
+            check_dump_shapes(exe, fixtures, root, run, check, narrow)
         case = root / "case"
         image, dump = fixtures / "owned-image.exe", fixtures / "owned.dmp"
         result = run("verify-image", image, dump, "180000000", "2000", "4096", case, "/json")

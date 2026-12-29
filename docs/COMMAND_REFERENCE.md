@@ -652,7 +652,12 @@ to a catalog ID to find its scope. A null value means the executable declares
 no standalone probe for that operation. Look up the same domain, operation
 and backend in the [address table](SUPPORT_MATRIX.md#address-and-backend-contracts)
 and the [requirements and limits table](SUPPORT_MATRIX.md#requirements-and-limits).
-The [compiled check](MANUAL_TEST_CHECKLIST.md#compiled-matrix) reads both
+Inspect each [selected path](SUPPORT_MATRIX.md#selected-address-paths) for
+its reader, decoder, width basis and direct probe. `virtual_bits` lists the
+declared shapes. A runtime receipt records the actual selection. A null
+`decoded_field_bytes` means raw bytes and a null `direct_probe` means no
+sample probe is declared for the path. The
+[compiled check](MANUAL_TEST_CHECKLIST.md#compiled-matrix) reads the
 tables without running the probe commands.
 
 ### Check local trace CPU features
@@ -1235,8 +1240,10 @@ formats are private evidence.
 
 `KnLiveDbg.exe --offline !kmon verify-image <reference> <dump> <hex-base> <hex-rva> <length> <new-directory> /json`
 captures one 1..4,096-byte executable comparison and its exact reference into a
-new case directory using its parent's access controls. The dump must meet `dump-read` requirements. Base and RVA
-are hexadecimal. Supply locally trusted reference files; parsing is not isolated.
+new case directory using its parent's access controls. The dump must meet
+`dump-read` requirements. Supply a trusted local AMD64 reference. Parsing
+runs in the controller. Base and RVA are hexadecimal. The comparison uses
+the [dump's selected depth](ARCHITECTURE.md#reader-and-decoder-widths).
 The result's ownership and coverage determine the byte-comparison outcome;
 `status=recorded` means the case was published, including when reads are partial.
 New cases atomically retain the recipe and its original claim evaluation in

@@ -37524,3 +37524,77 @@ the declared scopes with the reports produced on this host.
 [Repeat the compiled and saved-input checks](MANUAL_TEST_CHECKLIST.md#compiled-matrix)
 separately. Coverage of a table row does not qualify all readers, decoders
 or environments associated with that row.
+
+## Reader and decoder widths on 2026-12-29
+
+The x64 Release controller SHA-256 was
+`2933988510E823AE4B512329EC2165067A770A98BD293B2CF5A491B08A231169`.
+The [eleven paths](SUPPORT_MATRIX.md#selected-address-paths) cover seven
+operations keyed by domain, operation and backend. The previous dump image
+contract was collector-specific even though the implementation used
+`OpenDumpObservationSource`. The catalog now identifies its captured
+depth. The two direct image paths identify AMD64 as a prerequisite.
+A native connection never supplies a direct sample for a listed reader.
+
+### Compiled and synthetic results
+
+The policy harness passed 342 checks plus 25 independent call sequences.
+A new test variable initially shadowed an earlier probe. Renaming it
+restored the warnings-as-errors build. The production build retained the
+existing C4456 diagnostic in `EtlProfile.cpp`. Both inventories had 83
+rows. Re-rendering the prior binary reproduced the previous committed
+matrix byte for byte. The new executable rejected that matrix as stale
+without changing it. Comparing the two inventories outside the new arrays
+found only the three intended image field changes.
+
+The final generator checks detected 345 changes, rejected 99 malformed
+inputs and preserved nine outputs. Two independent checks each rejected
+176 omissions or mistyped fields. Editing each of the seven rendered
+cells on each of the eleven paths gave 77 rejections. Both synthetic
+dump depths passed the six-mode check including the two reciprocal
+list-link samples. The saved dump suite also passed 66 launches, crash
+diagnosis passed nine checks and the owned user-mode ETL repeated the
+three-record result. The CPU check repeated the previous advertisement
+results. The console, timeline, KMON image and command controls passed
+581, 114, 127 and 3,112 checks respectively.
+
+[The image harness](MANUAL_TEST_CHECKLIST.md#image-recipe-address-paths)
+passed 121 synthetic recipe checks, 148 mapping checks, 34 claim replay
+cases, 653 independent mapping checks, 59 publication checks and 448
+approval checks. For each of v1 and v2, six publication interruptions
+left three valid and three absent cases. The product option passed 361
+offline CLI checks.
+
+The synthetic full dumps crossed both DIR64 and HIGHLOW fields over a
+page boundary. One four-level user address and two five-level addresses
+(user and kernel outside LA48) each had a clean and a changed control
+per field width. The eight-byte probes verified the independent digest,
+two four-byte spans and all 18 or 22 charged reads. For HIGHLOW, the
+calculation wrapped to four bytes while the adjacent sentinel remained
+comparable. Six noncanonical bases produced no case. After removal of
+the local inputs the twelve cases reproduced six verified and six
+modified results, each change exactly one byte. The test compared all
+90 retained virtual reads with the fixture. The separate physical
+receipts of the range probe are not part of the v1 image recipe.
+
+### Actual Windows observations
+
+- Five owned children used non-executable, private buffers holding the
+  synthetic AMD64 layout. The 380 checks covered both field widths,
+  isolated changes and a page with no read access. The 4-byte field
+  retained an 8-byte descriptor. Each child exited before replay.
+- Four actual loaded DLL cases passed 244 checks, including direct
+  comparison of `GetNativeSystemInfo` with the saved ceiling and read
+  shapes. These DLLs exercised DIR64. Denied reads recorded Win32 299
+  and cancellation recorded one attempt with zero calls. No test child
+  remained. The companion journal checks passed 591 and 614.
+- Both [local ABI 17 images](#native-probe-qualification-on-2026-12-29)
+  ran in separate temporary services. Each produced two 48-bit successful
+  connections, one busy open (170) and one restricted observation with no
+  native attempt. All eight reports preserved the same declarations. Both
+  services stopped, were deleted and were absent on recheck. The local
+  test signer and trust limitations were unchanged.
+
+The tests did not exercise a live LA57 system, an OS-loaded HIGHLOW image,
+a WOW64 target, another CPU architecture, production signing or a hardware
+physical-width measurement. The results do not qualify unlisted readers.

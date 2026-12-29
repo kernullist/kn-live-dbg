@@ -61,12 +61,19 @@ def child(image, mode):
                 kind, offset = entry >> 12, entry & 0xfff
                 if kind == 0:
                     continue
-                assert kind == 10 and page + offset + 8 <= size
-                value = struct.unpack_from("<Q", mapped, page + offset)[0]
-                struct.pack_into("<Q", mapped, page + offset, (value + base - preferred) & ((1 << 64) - 1))
+                if mode in ("highlow", "highlow_modified"):
+                    assert kind == 3 and page + offset == 0x1ffe and preferred == 0x140000000
+                    assert mapped[0x1ffc:0x2004] == bytes.fromhex("2143563412f09ca5")
+                    struct.pack_into("<I", mapped, 0x1ffe, (base + 0xf0123456 - preferred) & 0xffffffff)
+                else:
+                    assert kind == 10 and page + offset + 8 <= size
+                    value = struct.unpack_from("<Q", mapped, page + offset)[0]
+                    struct.pack_into("<Q", mapped, page + offset, (value + base - preferred) & ((1 << 64) - 1))
             cursor += block
         if mode == "modified":
             mapped[0x2150] ^= 1
+        if mode == "highlow_modified":
+            mapped[0x2002] ^= 1
         ctypes.memmove(base, bytes(mapped), size)
         if mode == "hole":
             old = wintypes.DWORD()
@@ -280,6 +287,8 @@ def check_capture_streams(exe, command, root, check):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("This check requires Python assertions.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--fixtures", type=Path, required=True)
@@ -324,9 +333,12 @@ def main():
         root = Path(temporary)
         source_store = root / "outcomes"
         run(["--offline", "!kmon", "init-store", source_store, "/acl-only", "/json"])
-        for collection_id, mode in enumerate(("clean", "modified", "hole"), 1):
+        modes = ("clean", "modified", "hole", "highlow", "highlow_modified")
+        for collection_id, mode in enumerate(modes, 1):
+            narrow = mode in ("highlow", "highlow_modified")
+            modified = mode in ("modified", "highlow_modified")
             reference = root / f"원본-{mode}.exe"
-            shutil.copyfile(fixtures / "owned-image.exe", reference)
+            shutil.copyfile(fixtures / ("highlow.exe" if narrow else "owned-image.exe"), reference)
             target = subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--child", str(reference), mode],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
@@ -380,9 +392,15 @@ def main():
                           "real Win32 read metadata does not invent native-driver transport")
                     check(receipt["source_contract"]["user_only"] and receipt["address_shape"]["legacy_assumed"],
                           "OS user ceiling remains separate from assumed virtual width")
-                expected = {"clean": "owned_verified", "modified": "owned_modified", "hole": "owned_unverified"}[mode]
+                expected = "owned_unverified" if mode == "hole" else "owned_modified" if modified else "owned_verified"
+                check(payload["normalization"]["relocations"] == ([["8190", "4"]] if narrow else [["8188", "8"]]) and
+                      all(r["address_shape"]["pointer_bytes"] == "8" for r in reads),
+                      "AMD64 descriptor size remains independent of the relocation field")
+                if narrow:
+                    check(result["result"]["changes"] == ([["8194", "1"]] if modified else []),
+                          "the adjacent byte is outside the HIGHLOW field")
                 check(result["result"]["ownership"] == expected, "capture uses actual target bytes and retained reference")
-                if mode == "modified":
+                if modified:
                     page_reads = [r for r in reads if int(r["address"]) == identity["base"] + 0x2000]
                     check(len(page_reads) == 2, "changed bytes require two distinct original reads")
                 if mode == "hole":
@@ -460,7 +478,7 @@ def main():
                 current = replay(directory, current=True)
                 check(current["status"] == "reanalyzed" and current["result"] == exact["result"], "current policy uses only retained inputs")
                 check(not exact["execution_observed"] and not exact["collector_authenticated"], "read evidence does not prove execution or collector trust")
-                if mode == "modified":
+                if modified:
                     claims = {c["name"]: c for c in exact["proof"]["claims"]}
                     check(claims["recorded_range_differs_reference_policy"]["status"] == "supported", "post-exit claim uses original confirmation bytes")
                 after_exit = command.copy()
@@ -494,7 +512,7 @@ def main():
                 for stream in (target.stdin, target.stdout, target.stderr):
                     stream.close()
                 check(target.poll() is not None, "no owned child process remains")
-    print(f"[image.recipe.live] passed={checks} owned_children=3 remaining=0 execution_fixture=false")
+    print(f"[image.recipe.live] passed={checks} owned_children={len(modes)} remaining=0 execution_fixture=false")
 
 
 if __name__ == "__main__":

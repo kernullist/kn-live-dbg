@@ -603,6 +603,7 @@
     <ClInclude Include="ArtifactOutput.h" />
     <ClInclude Include="EtlProfile.h" />
     <ClInclude Include="ImageLoaderWindow.h" />
+    <ClInclude Include="CapabilityAddressPaths.h" />
     <ClInclude Include="CapabilityProbeContracts.h" />
     <ClInclude Include="SavedEtlCapability.h" />
     <ClInclude Include="EtlPlatform.h" />

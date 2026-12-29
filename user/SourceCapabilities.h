@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CapabilityAddressPaths.h"
 #include "CapabilityProbeContracts.h"
 #include "CommandRegistry.h"
 #include "McpJson.h"
@@ -102,7 +103,7 @@ inline const std::vector<SourceCapability>& SourceCapabilities()
             L"offline_cli;explicit_retirement_policy;closed_verified_store;exclusive_store_lease;optional_reverified_catalog_and_file_receipts",
             L"1024_default_or_16384_receipted_catalog_entries;withdrawal_record_only;physical_gc_separate;no_power_loss_claim"},
         {L"image", L"capture_verification", L"dump", L"implemented", L"offline_dump",
-            L"exact_local_reference;qualified_dump_root;new_private_case_directory",
+            L"exact_local_reference;amd64_image;qualified_dump_root;qualified_paging_depth;new_private_case_directory",
             L"single_range_4096;direct_mapping_basis;no_signer_approval;no_execution_claim"},
         {L"evidence", L"privacy", L"local_files", L"implemented", L"observed_os_access_controls",
             L"current_principal_and_system;new_local_root;efs_default;explicit_acl_only;strict_private_log",
@@ -156,7 +157,7 @@ inline const std::vector<SourceCapability>& SourceCapabilities()
             L"valid_image_recipe;exact_reference_blob;explicit_policy_mode;atomic_direct_slice_sweep_claim_publication;exact_recorded_claim_reproduction",
             L"original_ordered_reads;direct_publication_4MiB;scope_publication_2MiB;legacy_claim_not_recorded;current_reanalysis_is_distinct;no_collector_authentication"},
         {L"image", L"capture_verification", L"process_handle", L"implemented", L"handle_bound_single_read",
-            L"pid_creation_identity;read_query_access;explicit_residency_consent;exact_local_reference;new_private_case_directory;v3_original_before_after_final_mapping_queries;mapping_conflict_and_failure_gate",
+            L"pid_creation_identity;read_query_access;explicit_residency_consent;exact_local_reference;amd64_image;new_private_case_directory;v3_original_before_after_final_mapping_queries;mapping_conflict_and_failure_gate",
             L"single_range_4096;ordered_read_receipts_not_atomic;64_reads_192_mapping_observations_384_queries;legacy_la48_shape_with_os_user_ceiling;no_native_fallback;no_background_kmon_capture;no_mapping_lifetime_aba_backing_or_execution_claim"},
         {L"proof", L"image_range", L"recipe", L"implemented", L"recorded_reads",
             L"validated_replay;recomputed_typed_comparison;claim_specific_requirements;common_claim_registry_v1;original_read_references;seven_ledgers",
@@ -358,6 +359,7 @@ inline std::wstring RenderSourceCapabilities(const std::wstring& binaryVersion, 
         if (compiled) { out << L",\"probe_contract\":" << (route ? quote(route->Id) : L"null"); }
         if (sampled) { out << scoped->EvidenceJson(capability.Operation); }
         out << L",\"address_contract\":" << quote(CapabilityAddressContract(capability.Domain, capability.Operation, capability.Backend))
+            << L",\"address_paths\":" << capability_addresses::Json(capability.Domain, capability.Operation, capability.Backend)
             << L",\"consistency\":" << quote(capability.Consistency)
             << L",\"requirements\":" << quote(capability.Requirements)
             << L",\"limits\":" << quote(capability.Limits) << L"}";

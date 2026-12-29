@@ -195,6 +195,23 @@ def acquire(exe, command, mode, check):
     return result.stdout
 
 
+def native_user_ceiling():
+    class SystemInfo(ctypes.Structure):
+        _fields_ = [
+            ("processor", wintypes.DWORD), ("page_size", wintypes.DWORD),
+            ("minimum", ctypes.c_void_p), ("maximum", ctypes.c_void_p), ("mask", ctypes.c_size_t),
+            ("count", wintypes.DWORD), ("type", wintypes.DWORD), ("granularity", wintypes.DWORD),
+            ("level", wintypes.WORD), ("revision", wintypes.WORD),
+        ]
+
+    query = ctypes.WinDLL("kernel32").GetNativeSystemInfo
+    query.argtypes = [ctypes.POINTER(SystemInfo)]
+    query.restype = None
+    info = SystemInfo()
+    query(ctypes.byref(info))
+    return info.maximum
+
+
 def check_observations(identity, captured, recipe, expected, mode, check):
     stopped = mode == "interrupted"
     complete = mode in ("clean", "modified")
@@ -219,6 +236,12 @@ def check_observations(identity, captured, recipe, expected, mode, check):
           "MEM_IMAGE alone does not prove sharing, backing or continuous mapping lifetime")
     read_set = payload["read_set"]
     reads = read_set["reads"]
+    ceiling = native_user_ceiling()
+    check(payload["virtual_address_bits"] == "48" and identity["base"] + identity["rva"] + 63 <= ceiling < 1 << 47 and
+          captured["source_initialization"]["user_maximum"] == str(ceiling), "legacy process image and native OS ceiling")
+    shape = dict(virtual_bits="48", pointer_bytes="8", physical_bits=None, legacy_assumed=True,
+                 user_maximum=str(ceiling), kernel_minimum="0")
+    check(reads and all(r["address_shape"] == shape for r in reads), "original read shapes include the OS user ceiling")
     invoked = [r for r in reads if r["source_invoked"]]
     check(read_set["operation_id"] == captured["operation_id"] and
           read_set["target_id"] == f'process:{identity["pid"]}:{identity["creation"]}' and
@@ -269,11 +292,19 @@ def main():
 
     def run(arguments, code=0):
         result = subprocess.run([str(args.exe.resolve()), *map(str, arguments)], capture_output=True, text=True, encoding="utf-8", timeout=60)
-        check(result.returncode == code, f"{arguments[2]} exited {result.returncode}")
+        action = arguments[2] if arguments[0] == "--offline" else arguments[0]
+        check(result.returncode == code, f"{action} exited {result.returncode}")
         return load_json(result.stdout)
 
     with tempfile.TemporaryDirectory(prefix="mapped-image-", dir=args.fixtures) as temporary:
         root = Path(temporary)
+        inventory = run(["--capabilities"])
+        paths, = (row["address_paths"] for row in inventory["capabilities"] if
+                  (row["domain"], row["operation"], row["backend"]) == ("image", "capture_verification", "process_handle"))
+        path = [p for p in paths if p["decoder"] == "amd64_pe_dir64"]
+        check(path == [dict(reader="process_observation_source", decoder="amd64_pe_dir64", range="user",
+                            basis="legacy_la48_os_user_ceiling", virtual_bits=[48], descriptor_pointer_bytes=8,
+                            decoded_field_bytes=8, direct_probe=None)], "live image reader and field contract")
         store = root / "private"
         check(run(["--offline", "!kmon", "init-store", store, "/acl-only"])["status"] == "ready", "explicit owned private store")
         # Pad all copies identically. The unmapped overlay leaves time to signal after case creation.

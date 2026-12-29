@@ -203,6 +203,8 @@ def check_sample(data):
     assert probe["symbol_network_requested"] is False and probe["probe_handles_closed"] is True
     assert probe["process_source_opened"] is True and probe["sample_bytes_matched"] is True
     sample = probe["process_read"]
+    assert sample["address_domain"] == "virtual" and sample["physical_address_bits"] is None
+    exact(sample["virtual_address_bits"], 48)
     assert sample["status"] == "complete" and sample["identity_revalidated"] is True
     assert sample["native_status_domain"] == "win32" and sample["native_status"] == 0
     assert sample["requested_bytes"] == 32 and len(sample["spans"]) == 1
@@ -212,6 +214,8 @@ def check_sample(data):
     assert read_set["attempts"] == read_set["receipts_saved"] == read_set["charged_source_calls"] == "1"
     assert read_set["charged_requested_bytes"] == read_set["stored_valid_bytes_with_repeats"] == "32"
     assert len(read_set["reads"]) == 1 and sample["read_receipt_id"] == "1"
+    exact(read_set["reads"][0]["address_shape"], dict(virtual_bits="48", pointer_bytes="8", physical_bits=None,
+          legacy_assumed=True, user_maximum="0", kernel_minimum="0"))
     exact(read_set["reads"][0]["read"], sample)
     assert read_set["operation_id"] == sample["operation_id"] and read_set["execution_observed"] is False
     for capability in data["capabilities"]:

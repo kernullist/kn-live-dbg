@@ -78,10 +78,12 @@ def normalized_pe(blob, image_base, rva, length):
             entry = struct.unpack_from("<H", entries, pos)[0]
             if entry >> 12 == 0:
                 continue
-            assert entry >> 12 == 10, "owned oracle supports AMD64 DIR64 only"
+            width = {3: 4, 10: 8}.get(entry >> 12)
+            assert width is not None, "owned AMD64 comparison supports HIGHLOW and DIR64 only"
             address = page + (entry & 4095)
-            adjusted = ((int.from_bytes(file_bytes(address, 8), "little") + delta) & ((1 << 64) - 1)).to_bytes(8, "little")
-            for n in range(max(rva, address), min(rva + length, address + 8)):
+            source = int.from_bytes(file_bytes(address, width), "little")
+            adjusted = ((source + delta) % (1 << (8 * width))).to_bytes(width, "little")
+            for n in range(max(rva, address), min(rva + length, address + width)):
                 expected[n - rva] = adjusted[n - address]
         cursor += block
     return expected

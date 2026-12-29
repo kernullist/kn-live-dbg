@@ -319,14 +319,14 @@ controls do not establish this live host result.
 ## Compiled matrix
 
 Use `python -I -B tools/test-probe-matrix.py --exe <controller> --compiled-only`
-to compare the executable and the repository's two operation tables.
+to compare the executable with the operation, decoder and constraint tables.
 This mode runs the compiled inventory under the default, offline and
 observe policies. It leaves the device and saved artifacts unopened.
 The `-Product` path below runs this check before the explicit runtime tests.
 
 After an intentional contract change, regenerate with
 `python -I -B tools/generate-support-matrix.py --exe <controller>`,
-review both tables and repeat with `--check`. Keep the output separate
+review all tables and repeat with `--check`. Keep the output separate
 from the binary. For the six probe modes replace `--compiled-only` with
 `--dump <owned-probed-4.dmp> --etl <owned.etl>`. This second test attempts
 an existing device connection and checks the scoped rows for the owned
@@ -567,16 +567,27 @@ malformed/capped input. These fixtures do not decode raw trace packets or prove
 that the producer observed execution. Shared reference-reader changes also
 require `tools/validate-image-recipe.ps1 -Sanitize`.
 
-For live image receipts, run `tools/validate-image-recipe.ps1 -Sanitize`, then
+### Image recipe address paths
+
+Run `pwsh -NoProfile -File tools/validate-image-recipe.ps1 -Product <controller>`
+with current fixtures. The script creates an isolated run directory and
+checks offline v1 image capture and replay. Use both HIGHLOW and DIR64
+cross-page controls. Require the four- and five-level dumps to agree with
+the independent span hashes and requested address. Verify that a byte
+just outside the four-byte field remains comparable. No noncanonical
+base may produce a case. The product option does not start a live target.
+See the [observed scopes](VALIDATION.md#reader-and-decoder-widths-on-2026-12-29).
+
+For live image receipts, use the resulting fixture directory and run
 `python tools/test-live-image-recipe.py --exe x64/Release/KnLiveDbg.exe --fixtures
-<image-recipe-run-directory>`. Require canonical v2 receipts, exact original-policy
+<image-recipe-run-directory>`. Require canonical v3 recipes, exact original-policy
 replay after each observed child exit and reference replacement/removal, denial
 before target reads when consent is absent, rejection of independently rehashed conflicting
-metadata, and zero remaining owned children. The child uses a private RW PE buffer
-without executing it; this does not validate an OS-loaded module, native fallback,
-LA57, mapping lifetime or background KMON publication. The ASan harness separately
-tests shared budgets, source changes, receipt gaps and v1/v2 interrupted publication.
-Keep the legacy `test-image-recipe-cli.py` gate to verify v1 compatibility.
+metadata, and zero remaining owned children. The five child cases use private
+non-executable buffers. OS-loaded modules, native fallback, live LA57,
+mapping lifetime and background KMON publication require separate controls.
+Use `-Sanitize` on a compatible host to test shared budgets, source changes,
+receipt gaps and v1/v2 interrupted publication under AddressSanitizer.
 
 <a id="owned-image-replay"></a>
 

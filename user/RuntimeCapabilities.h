@@ -99,6 +99,7 @@ inline const wchar_t* CapabilityAddressContract(const std::wstring& domain,
         return L"caller_descriptor_la48_la57;user_only;pointer_bytes_8";
     }
     if ((domain == L"memory" && (backend == L"native" || backend == L"dump")) ||
+        (domain == L"image" && operation == L"capture_verification" && backend == L"dump") ||
         (backend == L"native" && (operation == L"cross_view" || operation == L"request_graph")))
     {
         return L"source_descriptor_la48_la57;amd64;pointer_bytes_8;selected_paths_only";

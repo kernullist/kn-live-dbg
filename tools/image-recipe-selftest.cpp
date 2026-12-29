@@ -147,7 +147,27 @@ namespace
         ObservationSourceCapabilities Caps;
     };
 
-    std::vector<uint8_t> Fixture(Source* source)
+    constexpr uint64_t PreferredFixtureBase = 0x140000000ull;
+
+    void SetFixtureRelocation(std::vector<uint8_t>& bytes, size_t start, uint64_t base, bool narrow)
+    {
+        if (start > bytes.size() || bytes.size() - start < 0x2004)
+        {
+            throw std::runtime_error("short image fixture");
+        }
+        if (narrow)
+        {
+            const auto relocated = static_cast<uint32_t>(0xf0123456ull + base - PreferredFixtureBase);
+            std::memcpy(bytes.data() + start + 0x1ffe, &relocated, sizeof(relocated));
+        }
+        else
+        {
+            const uint64_t relocated = base + 0x1111;
+            std::memcpy(bytes.data() + start + 0x1ffc, &relocated, sizeof(relocated));
+        }
+    }
+
+    std::vector<uint8_t> Fixture(Source* source, bool narrow = false)
     {
         std::vector<uint8_t> disk(0x3400, 0);
         IMAGE_DOS_HEADER dos{};
@@ -161,7 +181,7 @@ namespace
         nt.FileHeader.SizeOfOptionalHeader = sizeof(nt.OptionalHeader);
         nt.FileHeader.TimeDateStamp = 0x12345678;
         nt.OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
-        nt.OptionalHeader.ImageBase = 0x140000000ull;
+        nt.OptionalHeader.ImageBase = PreferredFixtureBase;
         nt.OptionalHeader.SizeOfImage = 0x4000;
         nt.OptionalHeader.SizeOfHeaders = 0x400;
         nt.OptionalHeader.AddressOfEntryPoint = 0x1000;
@@ -183,10 +203,12 @@ namespace
         sections[1].Characteristics = IMAGE_SCN_MEM_READ;
         std::memcpy(disk.data() + 0x80 + sizeof(nt), sections, sizeof(sections));
         std::fill(disk.begin() + 0x400, disk.begin() + 0x2400, uint8_t{0x90});
-        const uint64_t pointer = nt.OptionalHeader.ImageBase + 0x1111;
-        std::memcpy(disk.data() + 0x13fc, &pointer, 8);
+        // The HIGHLOW value wraps on this fixture. Adjacent sentinels
+        // distinguish a four-byte fixup from an eight-byte update.
+        const uint64_t field = narrow ? 0xa59cf01234564321ull : nt.OptionalHeader.ImageBase + 0x1111;
+        std::memcpy(disk.data() + 0x13fc, &field, sizeof(field));
         const IMAGE_BASE_RELOCATION block{0x1000, 12};
-        const uint16_t entry = 0xaffc;
+        const uint16_t entry = narrow ? 0x3ffe : 0xaffc;
         std::memcpy(disk.data() + 0x2400, &block, sizeof(block));
         std::memcpy(disk.data() + 0x2408, &entry, 2);
         IMAGE_DEBUG_DIRECTORY debug{};
@@ -206,13 +228,16 @@ namespace
         {
             std::memcpy(source->Memory.data() + section.VirtualAddress, disk.data() + section.PointerToRawData, section.SizeOfRawData);
         }
-        const uint64_t relocated = Source::Base + 0x1111;
-        std::memcpy(source->Memory.data() + 0x1ffc, &relocated, 8);
+        SetFixtureRelocation(source->Memory, 0, Source::Base, narrow);
         return disk;
     }
 
-    void Dump(const std::filesystem::path& path, const Source& source)
+    void Dump(const std::filesystem::path& path, const Source& source, unsigned levels, uint64_t base, bool narrow = false)
     {
+        if ((levels != 4 && levels != 5) || (base & 0x1fffff) || source.Memory.size() != 4 * 4096)
+        {
+            throw std::runtime_error("unexpected dump fixture geometry");
+        }
         DUMP_HEADER64 header{};
         header.Signature = DUMP_SIGNATURE64;
         header.ValidDump = DUMP_VALID_DUMP64;
@@ -221,21 +246,22 @@ namespace
         header.DirectoryTableBase = 0x1000;
         header.KdSecondaryVersion = 2;
         header.PhysicalMemoryBlock.NumberOfRuns = 2;
-        header.PhysicalMemoryBlock.NumberOfPages = 8;
+        header.PhysicalMemoryBlock.NumberOfPages = levels + 4;
         header.PhysicalMemoryBlock.Run[0].BasePage = 1;
-        header.PhysicalMemoryBlock.Run[0].PageCount = 4;
+        header.PhysicalMemoryBlock.Run[0].PageCount = levels;
         header.PhysicalMemoryBlock.Run[1].BasePage = 16;
         header.PhysicalMemoryBlock.Run[1].PageCount = 4;
-        const uint64_t cr4 = 1ull << 5;
+        const uint64_t cr4 = (1ull << 5) | (levels == 5 ? (1ull << 12) : 0);
         std::memcpy(header.ContextRecord + 0x4d0 + 0x10, &header.DirectoryTableBase, 8);
         std::memcpy(header.ContextRecord + 0x4d0 + 0x18, &cr4, 8);
-        std::vector<uint8_t> bytes(0x2000 + 8 * 4096, 0);
+        const size_t data = 0x2000 + levels * 4096;
+        std::vector<uint8_t> bytes(data + source.Memory.size(), 0);
         header.RequiredDumpSpace.QuadPart = static_cast<LONGLONG>(bytes.size());
         std::memcpy(bytes.data(), &header, sizeof(header));
         uint64_t table = 0x1000;
-        for (unsigned level = 4; level > 1; --level)
+        for (unsigned level = levels; level > 1; --level)
         {
-            const uint64_t index = (Source::Base >> (12 + (level - 1) * 9)) & 511;
+            const uint64_t index = (base >> (12 + (level - 1) * 9)) & 511;
             const uint64_t value = (table + 4096) | 3;
             std::memcpy(bytes.data() + 0x2000 + table - 0x1000 + index * 8, &value, 8);
             table += 4096;
@@ -243,10 +269,11 @@ namespace
         for (size_t i = 0; i < 4; ++i)
         {
             const uint64_t value = (0x10000 + i * 4096) | 3;
-            const uint64_t index = ((Source::Base >> 12) + i) & 511;
+            const uint64_t index = ((base >> 12) + i) & 511;
             std::memcpy(bytes.data() + 0x2000 + table - 0x1000 + index * 8, &value, 8);
         }
-        std::memcpy(bytes.data() + 0x6000, source.Memory.data(), source.Memory.size());
+        std::memcpy(bytes.data() + data, source.Memory.data(), source.Memory.size());
+        SetFixtureRelocation(bytes, data, base, narrow);
         Write(path, bytes);
     }
 }
@@ -369,7 +396,14 @@ int wmain(int argc, wchar_t** argv)
     const auto disk = Fixture(&clean);
     const auto image = root / L"owned-image.exe";
     Write(image, disk);
-    Dump(root / L"owned.dmp", clean);
+    Dump(root / L"owned.dmp", clean, 4, Source::Base);
+    Dump(root / L"owned-5-user.dmp", clean, 5, 0x0010000180000000ull);
+    Dump(root / L"owned-5-kernel.dmp", clean, 5, 0xff10000180000000ull);
+    Source narrow;
+    Write(root / L"highlow.exe", Fixture(&narrow, true));
+    Dump(root / L"highlow.dmp", narrow, 4, Source::Base, true);
+    Dump(root / L"highlow-5-user.dmp", narrow, 5, 0x0010000180000000ull, true);
+    Dump(root / L"highlow-5-kernel.dmp", narrow, 5, 0xff10000180000000ull, true);
     std::wstring error;
     Source physical = clean;
     physical.PhysicalDomain();

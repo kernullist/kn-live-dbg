@@ -29,8 +29,46 @@ def report(exe, *args):
     return data
 
 
+def check_address_catalog(data):
+    # Bind by all three keys. A native connection is only a prerequisite.
+    def path(reader, decoder, space, basis, direct=None):
+        legacy = basis.startswith("legacy_la48")
+        return dict(reader=reader, decoder=decoder, range=space, basis=basis,
+                    virtual_bits=[48] if legacy else [48, 57], descriptor_pointer_bytes=8,
+                    decoded_field_bytes={"raw_bytes": None, "amd64_pe_highlow": 4}.get(decoder, 8), direct_probe=direct)
+
+    raw, pe, narrow = "raw_bytes", "amd64_pe_dir64", "amd64_pe_highlow"
+    native, dump, process = "native_observation_source", "dump_observation_source", "process_observation_source"
+    both, saved = "user_or_kernel", "captured_root_and_depth"
+    expected = {
+        ("memory", "read_virtual", "native"): [path(native, raw, "kernel", "device_version")],
+        ("memory", "read_process", "native"): [path(native, raw, "user", "device_version")],
+        ("memory", "translate", "native"): [path("native_translation", "amd64_paging_entry", both, "device_version")],
+        ("memory", "read_virtual", "dump"): [
+            path(dump, raw, both, saved, "saved_dump_range"),
+            path(dump, "amd64_list_link", "kernel", saved, "saved_dump_range")],
+        ("image", "capture_verification", "dump"): [path(dump, kind, both, saved) for kind in (pe, narrow)],
+        ("image", "capture_verification", "process_handle"): [
+            path(process, kind, "user", "legacy_la48_os_user_ceiling") for kind in (pe, narrow)],
+        ("memory", "read_virtual", "process_handle"): [
+            path(process, raw, "user", "caller_descriptor"),
+            path(process, raw, "user", "legacy_la48_self_probe", "owned_read")],
+    }
+    for row in data["capabilities"]:
+        key = (row["domain"], row["operation"], row["backend"])
+        paths = expected.pop(key, [])
+        assert json.dumps(row["address_paths"], sort_keys=True) == json.dumps(paths, sort_keys=True), key
+        if paths:
+            assert "pointer_bytes_8" in row["address_contract"].split(";")
+            if row["backend"] != "process_handle":
+                assert row["address_contract"] == "source_descriptor_la48_la57;amd64;pointer_bytes_8;selected_paths_only"
+            if row["operation"] == "capture_verification":
+                assert "amd64_image" in row["requirements"].split(";")
+    assert not expected
+
+
 def check_public_tables(data, text):
-    """Read both Markdown tables independently and bind each cell to its compiled row."""
+    """Read the Markdown tables independently and bind each cell to its compiled row."""
     def table(heading, columns):
         marker = "\n## " + heading + "\n"
         assert text.count(marker) == 1
@@ -50,6 +88,9 @@ def check_public_tables(data, text):
     main = table("Address and backend contracts", keys + [
         "Implementation", "Address contract", "Consistency", "Probe contract"])
     details = table("Requirements and limits", keys + ["Requirements", "Limits"])
+    paths = table("Selected address paths", keys + [
+        "Reader / decoder", "Range / width basis", "VA bits", "Pointer / field bytes", "Direct probe"])
+    actual = []
     for row, fields, terms in zip(data["capabilities"], main, details, strict=True):
         name = [row["domain"] + " / " + row["operation"], row["backend"]]
         probe = row["probe_contract"]
@@ -58,6 +99,13 @@ def check_public_tables(data, text):
         assert len(terms) == 4 and terms[:2] == name
         assert parse_terms(terms[2]) == row["requirements"]
         assert parse_terms(terms[3]) == row["limits"]
+        for path in row["address_paths"]:
+            direct = path["direct_probe"]
+            actual.append(name + [f"`{path['reader']}` / `{path['decoder']}`", f"`{path['range']}` / `{path['basis']}`",
+                                  ", ".join(str(n) for n in path["virtual_bits"]),
+                                  f"{path['descriptor_pointer_bytes']} / {path['decoded_field_bytes'] or '—'}",
+                                  f"`{direct}`" if direct else "—"])
+    assert paths == actual
 
 
 def test_drift(render, data, public):
@@ -69,6 +117,11 @@ def test_drift(render, data, public):
             suffix = "_changed" if field == "consistency" else ";changed_term"
             rows[i] = dict(row, **{field: row[field] + suffix})
             assert render(dict(data, capabilities=rows)) != public, (i, field)
+            count += 1
+        for j in range(len(row["address_paths"])):
+            changed = deepcopy(data)
+            changed["capabilities"][i]["address_paths"][j]["reader"] += "_changed"
+            assert render(changed) != public, (i, j)
             count += 1
     assert render(dict(data, driver_abi=data["driver_abi"] + 1)) != public
     assert render(dict(data, architecture=data["architecture"] + "_changed")) != public
@@ -123,6 +176,23 @@ def malformed_inventories(data):
     yield vary(lambda c: row(c).update(stop_evidence={}))
     yield vary(lambda c: row(c).update(backend="dump | local"))
     yield vary(lambda c: row(c).update(consistency="first;second"))
+    native = lambda c: next(r for r in c["capabilities"] if r["backend"] == "native" and r["operation"] == "read_virtual")
+    first_path = lambda c: native(c)["address_paths"][0]
+    yield vary(lambda c: row(c).pop("address_paths"))
+    yield vary(lambda c: native(c).update(address_paths=None))
+    yield vary(lambda c: native(c)["address_paths"].append(first_path(c)))
+    yield vary(lambda c: first_path(c).pop("reader"))
+    for field, bad in (("virtual_bits", [48]), ("virtual_bits", [48.0, 57]), ("virtual_bits", [57, 48]),
+                       ("descriptor_pointer_bytes", 4), ("descriptor_pointer_bytes", 8.0), ("decoded_field_bytes", 8),
+                       ("direct_probe", "native_connection"), ("direct_probe", "owned_read"), ("extra", None),
+                       ("reader", "unsafe|cell"), ("range", "all")):
+        yield vary(lambda c: first_path(c).update({field: bad}))
+    fixups = lambda c: next(r["address_paths"] for r in c["capabilities"]
+                           if (r["operation"], r["backend"]) == ("capture_verification", "dump"))
+    yield vary(lambda c: fixups(c)[0].update(decoded_field_bytes=4))
+    yield vary(lambda c: fixups(c)[1].update(decoded_field_bytes=8))
+    yield vary(lambda c: fixups(c)[1].update(descriptor_pointer_bytes=4))
+    yield vary(lambda c: fixups(c)[1].update(decoder="untyped"))
     for field in ("requirements", "limits", "address_contract"):
         yield vary(lambda c: row(c).pop(field))
         for value in (None, 1, True, [], {}, "", "a;;b", "a;a", ";prefix", "suffix;",
@@ -190,6 +260,7 @@ def main():
     audit = run_path(str(Path(__file__).with_name("validate-public-content.py")))["inspect"]
     catalog = {contract["id"]: contract for contract in data["probe_contracts"]}
     public = render(data)
+    check_address_catalog(data)
     assert not audit("inventory.json", json.dumps(data).encode()) and not audit("matrix.md", public.encode())
     for mode in ("offline", "observe"):
         assert report(exe, "--mode", mode, "--capabilities") == data
@@ -201,6 +272,9 @@ def main():
     check_public_tables(data, checked_in)
     drift = test_drift(render, data, public)
     legacy = deepcopy(data)
+    for row in legacy["capabilities"]:
+        del row["address_paths"]
+    assert "## Selected address paths" not in render(legacy)
     del legacy["probe_contracts"]
     for row in legacy["capabilities"]:
         del row["probe_contract"]
@@ -250,10 +324,23 @@ def check_matrix(exe, dump, etl, crash, data, catalog, render, audit):
         assert "probe_contracts" not in evidence and len(evidence["capabilities"]) == len(data["capabilities"])
         assert audit("observed.json", json.dumps(evidence).encode())
         rejects(render, evidence)
+        check_address_catalog(evidence)
         scoped = Counter()
         for static, observed in zip(data["capabilities"], evidence["capabilities"], strict=True):
             assert all(static[key] == observed[key] for key in (
-                "domain", "backend", "operation", "implementation", "address_contract", "consistency", "requirements", "limits"))
+                "domain", "backend", "operation", "implementation", "address_contract", "address_paths",
+                "consistency", "requirements", "limits"))
+            if static["probe_contract"] == "saved_dump_range" and "saved_dump_range" in selected:
+                assert evidence["probe"]["range_selection"] == "header_module_list_head"
+                assert observed["probe_stages"]["sample_read"] == "passed"
+                assert observed["probe_stages"]["semantic_validation"] == "passed"
+                depth = evidence["probe"]["initialization"]["selected_levels"]
+                width = observed["range_evidence"]["virtual_address_bits"]
+                assert width == {4: 48, 5: 57}[depth]
+                assert any(path["decoder"] == "amd64_list_link" and width in path["virtual_bits"] and
+                           path["direct_probe"] == "saved_dump_range" for path in static["address_paths"])
+            else:
+                assert "range_evidence" not in observed
             assert "probe_contract" not in observed
             route = static["probe_contract"]
             if route in selected:

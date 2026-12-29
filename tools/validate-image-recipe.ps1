@@ -1,4 +1,7 @@
-param([switch]$Sanitize)
+param(
+    [switch]$Sanitize,
+    [string]$Product
+)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -133,5 +136,14 @@ foreach ($format in @('v1', 'v2'))
         }
     }
     Write-Output "[image.recipe.publication] format=$format interrupted=6 valid=$published absent=$absent"
+}
+if ($Product)
+{
+    $controller = (Resolve-Path -LiteralPath $Product).Path
+    & python -B (Join-Path $PSScriptRoot 'test-image-recipe-cli.py') --exe $controller --fixtures $output
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "Image capture and replay CLI controls failed: $LASTEXITCODE"
+    }
 }
 Write-Output "[image.recipe.validation] fixtures=$output"

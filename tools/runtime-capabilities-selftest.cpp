@@ -199,6 +199,31 @@ int wmain(int argc, wchar_t** argv)
         "legacy collectors do not inherit descriptor support");
     check(std::wstring(CapabilityAddressContract(L"image", L"capture_verification", L"process_handle")).find(L"cli_legacy_la48") != std::wstring::npos,
         "live image CLI does not pretend it queried the target paging mode");
+    check(std::wstring_view(CapabilityAddressContract(L"image", L"capture_verification", L"dump")) ==
+        CapabilityAddressContract(L"memory", L"read_virtual", L"dump"), "dump image uses the qualified dump descriptor");
+    for (const auto& path : capability_addresses::Paths)
+    {
+        size_t matches = 0;
+        for (const auto& row : SourceCapabilities())
+        {
+            if (path.Domain == row.Domain && path.Operation == row.Operation && path.Backend == row.Backend)
+            {
+                ++matches;
+                check(std::wstring_view(row.Implementation) == L"implemented", "address path requires an implemented operation");
+            }
+        }
+        check(matches == 1, "address path resolves to one source operation");
+        const auto* operationProbe = capability_probes::For(path.Domain, path.Operation, path.Backend);
+        check(!path.DirectProbe || (path.DirectProbe == operationProbe && operationProbe != &capability_probes::NativeConnection),
+            "a prerequisite-only probe never samples a reader");
+        const std::wstring_view decoder(path.Decoder);
+        const uint32_t expectedWidth = decoder == L"raw_bytes" ? 0u : decoder == L"amd64_pe_highlow" ? 4u : 8u;
+        check(path.FieldBytes == expectedWidth, "decoder field width is independent of descriptor pointer size");
+        check(!path.LegacyOnly || path.Backend == L"process_handle", "only legacy process paths assume LA48");
+    }
+    auto wrongWidth = AddressSpaceDescriptor::FromPagingLevels(5);
+    wrongWidth.PointerBytes = 4;
+    check(!wrongWidth.Valid(), "four-byte structure fields do not change the AMD64 descriptor");
     std::cout << "runtime capability policy controls: " << checked << " passed=" << checked - failed << " failed=" << failed << "\n";
     return failed == 0 ? 0 : 1;
 }

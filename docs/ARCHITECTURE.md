@@ -23,19 +23,43 @@ These changes do not establish a system-wide LA57 support claim. Other scanners,
 source/VM/epoch identity, translation permissions and actual LA57 Windows
 compatibility remain separate acceptance work in [W02](FEATURE_PLAN.md#kernel-investigation-platform).
 
+### Reader and decoder widths
+
+Each capability row exposes an `address_paths` array. The
+[compiled table](SUPPORT_MATRIX.md#selected-address-paths) uses the same
+domain, operation and backend as the containing row. An empty array leaves
+the detailed path unspecified. Older inventories may omit the array
+entirely. A direct probe is a command that can sample the named path.
+The native connection prerequisite has no such sample.
+
+The shape basis matters even when the reported number of bits is the same.
+`NativeObservationSource` takes its descriptor from the negotiated device.
+`DumpObservationSource` uses a captured root and a qualified depth from
+the saved context or a unique list probe. A process reader can accept a
+caller descriptor. The owned sample uses the legacy LA48 assumption, while
+direct process image capture also applies the native OS user ceiling.
+The raw dump range and its default list-link control use different decoders.
+
+The current descriptor stores eight-byte pointers. A raw read has no decoded
+field size. Each AMD64 list link, paging entry or DIR64 relocation described
+here occupies eight bytes. An AMD64 image's HIGHLOW relocation occupies
+four. The [cross-page checks](VALIDATION.md#reader-and-decoder-widths-on-2026-12-29)
+test that only the selected field participates in relocation. They do not
+qualify PE32 images, WOW64 slots, an OS loader's acceptance of an artificial
+image, physical address width or a live five-level host.
+
 ## Runtime source capability probes
 
 The selected source/address contracts in [the generated support matrix](SUPPORT_MATRIX.md)
 come from the same `--capabilities` JSON used by clients. Match a row by
-domain, operation and backend. The second table preserves the order and
+domain, operation and backend. The final table preserves the order and
 spelling of [requirements and limits](SUPPORT_MATRIX.md#requirements-and-limits)
 for that exact key. The controller architecture and ABI describe the
-compiled contract. An independent check reads both tables and compares
+compiled contract. An independent check reads each table and compares
 the terms with the binary. A legacy inventory that omits both lists for
 every row reports that omission. Mixed declarations fail generation.
 
-The default mode still
-opens no device. An explicit `--capabilities --probe` reads a 32-byte known range
+The default mode opens no device. An explicit `--capabilities --probe` reads a 32-byte known range
 in its own process through the owned `ProcessObservationSource`, then attempts
 the default existing native device's open, ABI and session-status queries. It
 does not create/start services, load a driver, enable collection, change write

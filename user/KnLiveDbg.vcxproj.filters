@@ -723,6 +723,9 @@
     <ClInclude Include="SavedDumpCapability.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="CapabilityAddressPaths.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="CapabilityProbeContracts.h">
       <Filter>Header Files</Filter>
     </ClInclude>

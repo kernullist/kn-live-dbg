@@ -8,6 +8,8 @@ Controller architecture `x64` and driver ABI `17` describe the build. Device neg
 
 See [requirements and limits](#requirements-and-limits) for each operation and backend.
 
+[Selected address paths](#selected-address-paths) separate reader assumptions from field widths.
+
 ## Standalone probe contracts
 
 The command syntax and scope come from the executable. Contracts can share
@@ -59,7 +61,7 @@ A dash means the binary declares no standalone probe for that operation.
 | image / replay_scope_approval | recipe | implemented | recorded_descriptor;legacy_la48_when_declared;decoder_specific | recorded_assessment_time | — |
 | evidence / gc | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | coordinated_explicit_policy | — |
 | evidence / retire_collection | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | coordinated_closed_collection | — |
-| image / capture_verification | dump | implemented | collector_specific;extended_address_pipeline_unvalidated | offline_dump | — |
+| image / capture_verification | dump | implemented | source_descriptor_la48_la57;amd64;pointer_bytes_8;selected_paths_only | offline_dump | — |
 | evidence / privacy | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | observed_os_access_controls | — |
 | ai / offline_inference | local_cpu | implemented | collector_specific;extended_address_pipeline_unvalidated | generated_text | — |
 | ai / offline_prompt_choice | local_cpu | implemented | collector_specific;extended_address_pipeline_unvalidated | unverified_choice | — |
@@ -117,6 +119,32 @@ A dash means the binary declares no standalone probe for that operation.
 | execution / classify_reference | native | implemented | collector_specific;extended_address_pipeline_unvalidated | source_metadata | `native_connection` |
 | execution / observe_writes | vmi | unsupported | collector_specific;extended_address_pipeline_unvalidated | unavailable | — |
 
+## Selected address paths
+
+These are compiled address shapes. Only the direct probe column identifies
+a command that samples the path. Native connection checks read no sample.
+A dash means no decoded field or direct probe is declared. Operations
+without path entries retain only the address contract in the table above.
+
+The pointer size belongs to the descriptor. Field size applies only to the
+named decoder. HIGHLOW uses four bytes and DIR64 uses eight. Neither size
+establishes a WOW64 slot width or the physical address width. The legacy
+self probe and process image path assume LA48. They do not detect paging.
+
+| Domain / operation | Backend | Reader / decoder | Range / width basis | VA bits | Pointer / field bytes | Direct probe |
+| --- | --- | --- | --- | --- | --- | --- |
+| memory / read_virtual | native | `native_observation_source` / `raw_bytes` | `kernel` / `device_version` | 48, 57 | 8 / — | — |
+| memory / read_process | native | `native_observation_source` / `raw_bytes` | `user` / `device_version` | 48, 57 | 8 / — | — |
+| memory / translate | native | `native_translation` / `amd64_paging_entry` | `user_or_kernel` / `device_version` | 48, 57 | 8 / 8 | — |
+| memory / read_virtual | dump | `dump_observation_source` / `raw_bytes` | `user_or_kernel` / `captured_root_and_depth` | 48, 57 | 8 / — | `saved_dump_range` |
+| memory / read_virtual | dump | `dump_observation_source` / `amd64_list_link` | `kernel` / `captured_root_and_depth` | 48, 57 | 8 / 8 | `saved_dump_range` |
+| image / capture_verification | dump | `dump_observation_source` / `amd64_pe_dir64` | `user_or_kernel` / `captured_root_and_depth` | 48, 57 | 8 / 8 | — |
+| image / capture_verification | dump | `dump_observation_source` / `amd64_pe_highlow` | `user_or_kernel` / `captured_root_and_depth` | 48, 57 | 8 / 4 | — |
+| image / capture_verification | process_handle | `process_observation_source` / `amd64_pe_dir64` | `user` / `legacy_la48_os_user_ceiling` | 48 | 8 / 8 | — |
+| image / capture_verification | process_handle | `process_observation_source` / `amd64_pe_highlow` | `user` / `legacy_la48_os_user_ceiling` | 48 | 8 / 4 | — |
+| memory / read_virtual | process_handle | `process_observation_source` / `raw_bytes` | `user` / `caller_descriptor` | 48, 57 | 8 / — | — |
+| memory / read_virtual | process_handle | `process_observation_source` / `raw_bytes` | `user` / `legacy_la48_self_probe` | 48 | 8 / — | `owned_read` |
+
 ## Requirements and limits
 
 Match all three keys with the address table above. The terms follow the
@@ -151,7 +179,7 @@ A successful connection does not satisfy the remaining requirements.
 | image / replay_scope_approval | recipe | `separate_policy_sha256_anchor`, `exact_input_catalog`, `explicit_logical_path_resolver`, `original_report_equality`, `explicit_current_retained_policy_mode` | `no_ambient_input_fallback`, `membership_separate_from_replay`, `no_clock_signature_collector_execution_or_atomic_snapshot_authentication` |
 | evidence / gc | local_files | `offline_cli`, `explicit_exact_member_policy`, `closed_verified_store`, `exclusive_store_lease`, `optional_reverified_catalog_and_file_receipts`, `durable_intent_before_delete` | `explicit_uncommitted_or_receipt_bound_retired_originals`, `committed_roots_and_failure_ledgers_protected`, `unknown_outcomes_preserved`, `no_disk_reclamation_or_power_loss_claim` |
 | evidence / retire_collection | local_files | `offline_cli`, `explicit_retirement_policy`, `closed_verified_store`, `exclusive_store_lease`, `optional_reverified_catalog_and_file_receipts` | `1024_default_or_16384_receipted_catalog_entries`, `withdrawal_record_only`, `physical_gc_separate`, `no_power_loss_claim` |
-| image / capture_verification | dump | `exact_local_reference`, `qualified_dump_root`, `new_private_case_directory` | `single_range_4096`, `direct_mapping_basis`, `no_signer_approval`, `no_execution_claim` |
+| image / capture_verification | dump | `exact_local_reference`, `amd64_image`, `qualified_dump_root`, `qualified_paging_depth`, `new_private_case_directory` | `single_range_4096`, `direct_mapping_basis`, `no_signer_approval`, `no_execution_claim` |
 | evidence / privacy | local_files | `current_principal_and_system`, `new_local_root`, `efs_default`, `explicit_acl_only`, `strict_private_log` | `not_atomic`, `trusted_administrator_and_recovery_agents`, `no_transfer_authority`, `no_redaction`, `no_key_backup` |
 | ai / offline_inference | local_cpu | `explicit_worker_and_model_sha256`, `resident_local_gguf`, `zero_capability_appcontainer`, `single_process_job`, `operator_standard_input` | `optional_standalone_worker`, `bounded_context_and_output`, `text_only`, `no_diagnostic_proof_or_command_execution` |
 | ai / offline_prompt_choice | local_cpu | `offline_cli`, `local_pipes`, `verified_worker_model_prompt_sha256`, `zero_capability_appcontainer`, `single_process_job` | `8192_input_bytes`, `5000_ms_input`, `one_of_three_choices`, `separate_claim_check_required`, `no_command_execution` |
@@ -169,7 +197,7 @@ A successful connection does not satisfy the remaining requirements.
 | image / assess_changes | recipe | `original_direct_replay`, `separate_policy_sha256_anchor`, `exact_image_manifest_issuer_epoch`, `capture_and_evaluation_validity`, `before_after_range_hashes` | `128_ranges_4096_bytes_each`, `64KiB_policy_and_manifest`, `no_fixup_overlap`, `caller_policy_not_signature_authentication`, `host_clock_not_authenticated`, `no_current_state_execution_or_full_image_approval` |
 | image / assess_scope_changes | recipe | `original_direct_or_secondary_slice_replay`, `separate_policy_sha256_anchor`, `exact_scope_policy`, `all_observation_and_evaluation_times`, `per_part_recipe_provenance` | `16384_pages_2048_slices`, `4MiB_output`, `128_ranges_4096_bytes_each`, `64KiB_policy_and_manifest`, `no_fixup_overlap`, `no_atomic_snapshot_signed_distribution_current_state_or_execution` |
 | image / replay_verification | recipe | `valid_image_recipe`, `exact_reference_blob`, `explicit_policy_mode`, `atomic_direct_slice_sweep_claim_publication`, `exact_recorded_claim_reproduction` | `original_ordered_reads`, `direct_publication_4MiB`, `scope_publication_2MiB`, `legacy_claim_not_recorded`, `current_reanalysis_is_distinct`, `no_collector_authentication` |
-| image / capture_verification | process_handle | `pid_creation_identity`, `read_query_access`, `explicit_residency_consent`, `exact_local_reference`, `new_private_case_directory`, `v3_original_before_after_final_mapping_queries`, `mapping_conflict_and_failure_gate` | `single_range_4096`, `ordered_read_receipts_not_atomic`, `64_reads_192_mapping_observations_384_queries`, `legacy_la48_shape_with_os_user_ceiling`, `no_native_fallback`, `no_background_kmon_capture`, `no_mapping_lifetime_aba_backing_or_execution_claim` |
+| image / capture_verification | process_handle | `pid_creation_identity`, `read_query_access`, `explicit_residency_consent`, `exact_local_reference`, `amd64_image`, `new_private_case_directory`, `v3_original_before_after_final_mapping_queries`, `mapping_conflict_and_failure_gate` | `single_range_4096`, `ordered_read_receipts_not_atomic`, `64_reads_192_mapping_observations_384_queries`, `legacy_la48_shape_with_os_user_ceiling`, `no_native_fallback`, `no_background_kmon_capture`, `no_mapping_lifetime_aba_backing_or_execution_claim` |
 | proof / image_range | recipe | `validated_replay`, `recomputed_typed_comparison`, `claim_specific_requirements`, `common_claim_registry_v1`, `original_read_references`, `seven_ledgers` | `direct_recipe_256Ki_UTF16_units`, `slice_sweep_2Mi_UTF16_units`, `per_original_policy_partitions`, `selected_range_only`, `acquisition_intervals_only`, `original_claim_reproduction_requires_publication`, `collection_membership_separate`, `no_execution_writer_or_maliciousness_claim` |
 | scheduler / capture_timing | native | `active_capture_worker`, `coverage_pipeline_event` | `class_urgency_thresholds`, `log2_percentile_upper_bounds`, `no_hard_deadline_or_measured_slo` |
 | scheduler / reference_admission | native | `analysis_thread`, `coverage_pipeline_event`, `confirmed_live_source_for_dispatch` | `admitted_subject_role_round_robin`, `1024_global_64_subject_16_subject_role_256_role`, `bounded_deferred_scopes_and_resident_history`, `attempt_cooldown_not_success_revisit`, `no_deferred_rediscovery_hard_deadline_or_measured_slo` |
