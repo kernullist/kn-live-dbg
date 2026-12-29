@@ -649,8 +649,11 @@ Runtime probe JSON contains private process/address metadata and is not a public
 support certificate. The compiled report's `probe_contracts` lists each
 standalone invocation and what it checks. Match an operation's `probe_contract`
 to a catalog ID to find its scope. A null value means the executable declares
-no standalone probe for that operation. The generated table includes these
-bindings. [Address and backend contracts](SUPPORT_MATRIX.md)
+no standalone probe for that operation. Look up the same domain, operation
+and backend in the [address table](SUPPORT_MATRIX.md#address-and-backend-contracts)
+and the [requirements and limits table](SUPPORT_MATRIX.md#requirements-and-limits).
+The [compiled check](MANUAL_TEST_CHECKLIST.md#compiled-matrix) reads both
+tables without running the probe commands.
 
 ### Check local trace CPU features
 

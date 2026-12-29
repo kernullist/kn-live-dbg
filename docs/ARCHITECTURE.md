@@ -26,7 +26,15 @@ compatibility remain separate acceptance work in [W02](FEATURE_PLAN.md#kernel-in
 ## Runtime source capability probes
 
 The selected source/address contracts in [the generated support matrix](SUPPORT_MATRIX.md)
-come from the same `--capabilities` JSON used by clients. The default mode still
+come from the same `--capabilities` JSON used by clients. Match a row by
+domain, operation and backend. The second table preserves the order and
+spelling of [requirements and limits](SUPPORT_MATRIX.md#requirements-and-limits)
+for that exact key. The controller architecture and ABI describe the
+compiled contract. An independent check reads both tables and compares
+the terms with the binary. A legacy inventory that omits both lists for
+every row reports that omission. Mixed declarations fail generation.
+
+The default mode still
 opens no device. An explicit `--capabilities --probe` reads a 32-byte known range
 in its own process through the owned `ProcessObservationSource`, then attempts
 the default existing native device's open, ABI and session-status queries. It

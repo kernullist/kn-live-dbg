@@ -316,6 +316,24 @@ failed reads must not count as successful revisits. Preserve slow API overruns,
 incomplete inventories and every unverified candidate. The owned driver-free
 controls do not establish this live host result.
 
+## Compiled matrix
+
+Use `python -I -B tools/test-probe-matrix.py --exe <controller> --compiled-only`
+to compare the executable and the repository's two operation tables.
+This mode runs the compiled inventory under the default, offline and
+observe policies. It leaves the device and saved artifacts unopened.
+The `-Product` path below runs this check before the explicit runtime tests.
+
+After an intentional contract change, regenerate with
+`python -I -B tools/generate-support-matrix.py --exe <controller>`,
+review both tables and repeat with `--check`. Keep the output separate
+from the binary. For the six probe modes replace `--compiled-only` with
+`--dump <owned-probed-4.dmp> --etl <owned.etl>`. This second test attempts
+an existing device connection and checks the scoped rows for the owned
+read, native session, processor, full dump, crash and ETL. Record missing
+event families and synthetic artifacts separately. See the
+[local checks](VALIDATION.md#compiled-matrix-on-2026-12-29).
+
 ## Native probe qualification
 
 Run `pwsh -NoProfile -File tools/validate-runtime-capabilities.ps1` for

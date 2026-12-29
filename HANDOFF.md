@@ -1,5 +1,17 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 F02·P04 지원 행렬 요건과 한계
+
+**기본 장치 연결 판정은 `9b7f9d85`까지 원격 `main`과 일치했다.** [지원 행렬](docs/SUPPORT_MATRIX.md#requirements-and-limits)은 작업·출처별 요건과 한계를 보존한다. 이전에 놓치던 166건을 포함해 [계약 변경 334건](docs/VALIDATION.md#compiled-matrix-on-2026-12-29)을 검출했다. 제품 선택 시 문서부터 검사한다. 실제 전용 ETL에 대상 커널 이벤트는 없었고 덤프는 합성 자료였다. 이 단계에서 장치 서비스는 시작하지 않았다.
+
+### 재개 순서
+
+1. F02에서 [주소 계약](user/RuntimeCapabilities.h)과 실제 reader·decoder를 대조한다. 덤프 이미지 검증은 `OpenDumpObservationSource`를 사용하지만 행렬은 `collector_specific`으로만 설명한다. 프로세스 자체 검사·직접 이미지 검증의 LA48 가정과 선언된 LA48·LA57 reader, 포인터 슬롯 폭을 분리한다.
+2. [컴파일 계약 검사](docs/MANUAL_TEST_CHECKLIST.md#compiled-matrix)와 6개 실제 CLI 경로를 구분한다. 합성 5단계 덤프가 실제 Windows LA57 지원을 증명하지 않는다. 로컬 HTTP 리다이렉트 검사의 직전 일시 실패 원인과 AddressSanitizer도 미확정이다.
+3. [Gate 0](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24) 일반 탐색·고부하 기한 및 P16 독립 분모, VS1 추가 참조 연결, P07 시계·세대 경계를 이어간다. Gate 0부터 4까지 전체 종료 판정은 보류한다.
+
+---
+
 ## 2026-12-29 · Gate 0 P04·P14 기본 장치 연결 판정
 
 **비공개 이미지 게시 수정은 `4bd171a5`까지 원격 `main`과 일치했다.** [연결 보고서](docs/ARCHITECTURE.md#native-connection-evidence)는 장치 열기와 두 조회의 Win32 결과, 실제 반환 길이, 완전한 응답과 거부 이유를 보존한다. 소유자·호출자·쓰기 금지·핸들 수를 확인해도 장치 가용성의 상한은 `partial`이다. [시험 기록](docs/VALIDATION.md#native-probe-qualification-on-2026-12-29)에 모의 응답 25개와 실제 ABI 17 두 빌드의 연결·점유 거부·재연결·제한 모드를 구분했다. 임시 서비스 두 건은 제거됐다.

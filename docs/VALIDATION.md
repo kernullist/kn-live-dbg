@@ -37475,3 +37475,52 @@ was changed.
 These checks do not establish driver operation coverage, real malformed
 device replies, production signing, LA57, another machine or a validated
 environment. No failed close was induced on the live device.
+
+## Compiled matrix on 2026-12-29
+
+The original generator missed all 166 changes to individual requirements
+and limits across 83 rows. It detected changes to address contracts and
+consistency. The [new generator](../tools/generate-support-matrix.py)
+renders both lists by domain, operation and backend. It includes the
+controller architecture and driver ABI. No controller or driver changed
+during this check.
+
+### Compiled and simulated checks
+
+The x64 controller from the [native qualification run](#native-probe-qualification-on-2026-12-29)
+returned the same inventory through the default, offline and observe
+policies. Generation in check mode rejected the old document and accepted
+the regenerated one. The [independent table check](../tools/test-probe-matrix.py)
+compared both rendered tables to all 83 rows. It detected 332 single-row
+changes across four fields plus separate architecture and ABI edits.
+The test uses a single identifier for consistency and ordered lists for
+the other three fields. A malformed two-part consistency value was
+correctly rejected during test development.
+
+The test rejected 80 malformed inventories and preserved prior output
+in nine negative publication or comparison cases. Legacy inventories
+with both term lists or neither were rendered. Partial declarations
+failed. An additional local test rejected 337 term edits, dropped,
+duplicated or exchanged Markdown rows and six invalid command forms.
+A hard-link alias of the test input remained intact. The default
+runtime harness passed 285 policy and 25 independent call sequences.
+The product option also compared the repository matrix before checking
+an absent device and the restricted process read.
+
+### Windows probes and saved inputs
+
+The six CLI modes matched six declared probe contracts across 29 scoped
+rows. Static checks covered 261 command routes. These exercises compare
+the declared scopes with the reports produced on this host.
+
+| Input | Result | Boundary |
+| --- | --- | --- |
+| User-mode process and device | Known 32-byte sample matched, default device absent, observe blocked native calls | No driver loaded for this matrix run |
+| Local CPU | 12 logical processors, Intel PT memory output advertised on all, both AMD IBS modes absent. Four inherited-affinity checks passed | Feature advertisement only |
+| Full dumps | 166 synthetic source checks and 66 CLI launches passed | Four- and five-level fixtures only |
+| Crash | Nine checks with generated inputs passed | No live stop or real crash |
+| Windows ETL | The owned recorder wrote an 8 KiB private session with system trace flags zero. The reader and `tracerpt` agreed on three records, plus a separate clipped-tail test passed | Zero hard faults, disk I/O, CPU profile and switch records. Positive kernel family decoding remains untested here |
+
+[Repeat the compiled and saved-input checks](MANUAL_TEST_CHECKLIST.md#compiled-matrix)
+separately. Coverage of a table row does not qualify all readers, decoders
+or environments associated with that row.

@@ -34,7 +34,13 @@ if ($LASTEXITCODE -ne 0) { throw "Runtime capability policy controls failed: $LA
 $options = @('--policy-exe', $exe)
 if ($Product)
 {
-    $options += @('--exe', (Resolve-Path -LiteralPath $Product).Path, '--expect-native', $ExpectNative.ToLowerInvariant())
+    $controller = (Resolve-Path -LiteralPath $Product).Path
+    & python -I -B (Join-Path $PSScriptRoot 'test-probe-matrix.py') --exe $controller --compiled-only
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "Compiled matrix verification failed: $LASTEXITCODE"
+    }
+    $options += @('--exe', $controller, '--expect-native', $ExpectNative.ToLowerInvariant())
 }
 else
 {
