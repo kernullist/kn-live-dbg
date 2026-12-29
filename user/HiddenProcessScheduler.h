@@ -93,6 +93,7 @@ private:
         uint64_t Created = 0;
         uint64_t FinishedMs = 0;
         uint64_t MissedBatches = 0;
+        uint64_t RepeatSuccesses = 0;
     };
 
     struct Pending

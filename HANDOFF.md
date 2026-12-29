@@ -1,5 +1,18 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 P01·P16 재방문한 후보 수
+
+**CID 시도 기록은 `b764121d`까지 원격 `main`과 일치했다.** [재방문 판정](docs/COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)은 첫 회차부터 남아 있는 후보 중 한 번만 성공한 수와 재방문한 수를 나눈다. `--require-initial-revisit`는 시간 한도와 별개로 확인한다. 이전 로그에 근거가 없으면 새 조건은 통과할 수 없다.
+
+[검증 기록](docs/VALIDATION.md#distinct-candidate-revisits-on-2026-12-29)에 모의 분포 대조와 실제 장치의 소유 작업 30개·자식 2,787개·6세션을 나눠 기록했다. 실제 후보를 선별한 시험이다. 1,017개를 8회 확인한 세션은 19개가 미관측이었다. 257개·1,025개 고정 장기 회차에서는 모두 재방문했지만 257개 최대 공백은 이전 406ms보다 긴 532ms였다. 임시 서비스 3개와 모든 자식을 정리했다. 운영 대기 상한과 전체 CID 탐색은 열려 있다.
+
+### 재개 순서
+
+1. P07·P16의 [시계와 세대](docs/ARCHITECTURE.md#kmon-reference-and-verifier-clocks)를 점검한다. `tools/validate-temporal-facts.ps1`과 독립 판독기에서 다른 세대의 사건을 순서로 연결하지 않는지, 원본·시각·누락 정보가 함께 검증되는지 대조한다.
+2. P14 실행 범위와 P01 실제 고부하에서의 전체 수집을 이어간다. 다른 OS, 실제 장애 덤프, 물리 LA57·큰 페이지·물리 읽기 오류, WOW64, 운영 서명, ASan, Gate 0~4는 미완료다.
+
+---
+
 ## 2026-12-29 · Gate 0 P01·P16 CID 수집 시도와 비용
 
 **덤프 재생은 `9302065e`까지 원격 `main`과 일치했다.** [CID 시도 기록](docs/ARCHITECTURE.md#cid-collection-attempts)은 설정 실패와 최대 3회 시도의 판정·분류·요청 수를 구분한다. 재확인 실패를 변화로 판정하거나 마지막 사유를 덮어쓰던 경로를 고쳤다. 수집 범위, 예산, 드라이버는 유지했다.

@@ -200,6 +200,46 @@ bool HiddenProcessSchedulerSelfTest(uint32_t* checks)
         check(broken.Error != nullptr, "independent roster time rejects a missing millisecond");
     }
     {
+        HiddenProcessScheduler scheduler;
+        Source source;
+        auto values = Candidates(4);
+        Run(scheduler, source, values);
+        Run(scheduler, source, values);
+        source.Failed.insert(102);
+        Run(scheduler, source, values);
+        // PID 100 departs. PID 101 is replaced. PID 102 misses two
+        // batches and PID 103 keeps accumulating successful visits.
+        values = Candidates(3, 101);
+        source.OnSample = [](HiddenProcessLifetime& sample, bool)
+        {
+            if (sample.Pid == 101)
+            {
+                sample.CreateTime += 100000;
+            }
+        };
+        Run(scheduler, source, values);
+        const auto tail = scheduler.FinishSession(source.Now);
+        const auto& g = tail.Gaps;
+        const auto& initial = g.Initial;
+        check(!g.Error && initial.LeftRepeats.Revisited == 1 && initial.LeftRepeats.RepeatSuccesses == 2 &&
+            initial.InvalidatedRepeats.Revisited == 1 && initial.InvalidatedRepeats.RepeatSuccesses == 2 &&
+            initial.TailRepeats.Revisited == 2 && initial.TailRepeats.RepeatSuccesses == 4 &&
+            initial.Revisit.Count == 8 && tail.Open.Count == 1 && g.Later.First.Count == 1 &&
+            !g.Later.TailRepeats.Revisited, "retire repeat counts once without lending successes to a replacement");
+        auto broken = g;
+        ++broken.Initial.TailRepeats.RepeatSuccesses;
+        broken.CheckBalance();
+        check(broken.Error != nullptr, "reject an extra repeat success");
+        broken = g;
+        ++broken.Initial.LeftRepeats.Revisited;
+        broken.CheckBalance();
+        check(broken.Error != nullptr, "two repeats of one departed candidate count once");
+        broken = g;
+        broken.CloseRevisits(broken.Initial.TailRepeats, UINT64_MAX);
+        check(broken.Error != nullptr && broken.Initial.TailRepeats.RepeatSuccesses == 4,
+            "repeat totals do not wrap");
+    }
+    {
         HiddenProcessHints hints;
         HintReader reader;
         hints.Create(12, 10);
@@ -1602,7 +1642,8 @@ std::wstring BuildHiddenProcessGapFixture()
         }
         const auto tail = scheduler.FinishSession(source.Now + 2500);
         json << L"],\"end\":" << BuildHiddenProcessSessionEndJson(tail)
-            << L",\"gaps\":" << BuildHiddenProcessGapsJson(tail) << L"}";
+            << L",\"gaps\":" << BuildHiddenProcessGapsJson(tail)
+            << L",\"revisits\":" << BuildHiddenProcessRevisitsJson(tail) << L"}";
     };
     for (const uint32_t size : {257u, 1025u})
     {
@@ -1636,7 +1677,8 @@ std::wstring BuildHiddenProcessGapFixture()
     {
         const auto tail = scheduler.FinishSession(cutoff);
         json << (first ? L"" : L",") << L"{\"name\":\"" << name << L"\",\"end\":"
-            << BuildHiddenProcessSessionEndJson(tail) << L",\"gaps\":" << BuildHiddenProcessGapsJson(tail) << L"}";
+            << BuildHiddenProcessSessionEndJson(tail) << L",\"gaps\":" << BuildHiddenProcessGapsJson(tail)
+            << L",\"revisits\":" << BuildHiddenProcessRevisitsJson(tail) << L"}";
         first = false;
     };
 
@@ -1685,6 +1727,25 @@ std::wstring BuildHiddenProcessGapFixture()
     values = Candidates(1);
     Run(scheduler, source, values, 0);
     emit(L"maximum", UINT64_MAX);
+    // Hold every timestamp and aggregate interval fixed. Change only
+    // which residence receives the second successful revisit.
+    json << L"],\"distribution\":[";
+    first = true;
+    for (const bool shared : {false, true})
+    {
+        Source fixture;
+        fixture.Now = fixture.Pause = fixture.Cost = fixture.ComparisonCost = 0;
+        auto pair = Candidates(2);
+        Run(scheduler, fixture, pair);
+        fixture.Failed.insert(101);
+        Run(scheduler, fixture, pair);
+        if (shared)
+        {
+            fixture.Failed = {100};
+        }
+        Run(scheduler, fixture, pair);
+        emit(shared ? L"distributed" : L"concentrated", 1);
+    }
     json << L"]}";
     return json.str();
 }

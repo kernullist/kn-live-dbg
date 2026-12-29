@@ -4188,6 +4188,27 @@ An incomplete inventory or a skipped or failed scan leaves the observed
 intervals visible with partial status. See the [reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
 and [controlled schedules](VALIDATION.md#candidate-gaps-across-a-kmon-session-on-2026-12-28).
 
+### Distinct candidates with successful revisits
+
+Two candidates can each succeed once and then share two revisits, or
+one of them can receive both. The previous interval totals, maxima
+and last queue can be identical in both cases. The [scheduler](../user/HiddenProcessScheduler.cpp)
+now keeps the repeat count with the last successful lifetime. A missed
+batch preserves that count. A contradiction retires it before opening
+the new wait. Departure and shutdown close it exactly once. This costs
+one counter per current candidate and fixed session totals. Scheduling,
+read limits and lifetime checks are unchanged.
+
+The [shutdown event](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+adds a separate aggregate to preserve the original two records. For
+each cohort, counts of repeat successes across departure, invalidation
+and shutdown must sum to the number of revisit intervals. Each residence
+contributes at most once to the distinct count. Initial candidates
+retained at the cutoff must have stayed in the queue without a confirmed
+lifetime contradiction. A return after absence enters the later cohort.
+Continuous queue membership alone cannot establish continuity of life
+between sampled boundaries.
+
 ### KMON collection across timeline clears
 
 On development main, a timeline position used by KMON consists of

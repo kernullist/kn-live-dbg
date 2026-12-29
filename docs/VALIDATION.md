@@ -38080,3 +38080,87 @@ signer matched. Windows reported an untrusted root. Each service
 started, stopped and was deleted. Registry and service checks found
 no remaining registration or running harness. Production signing,
 other Windows builds and a deployment revisit bound remain open.
+
+## Distinct candidate revisits on 2026-12-29
+
+[Distinct revisits](ARCHITECTURE.md#distinct-candidates-with-successful-revisits)
+measure how many residences received a second success. The
+[reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+checks the cohort, source epoch, session times, repeat counts and
+available batches. The old session-end and interval records are unchanged.
+
+### Controlled observations
+
+Two simulated candidates succeeded in the first batch. In one case
+only one received both later successes. In the other each received
+one. The two old records were equal and the one-millisecond interval
+limit passed for both. Only the second passed `--require-initial-revisit`.
+A missing older field returned the old result without the option and
+exit 3 with it. A later-only cohort, a skipped scan and incomplete
+coverage could not pass. Invalid groups and mismatched clocks failed
+parsing. These checks cannot authenticate an internally consistent
+substitution of the complete records.
+
+`tools/validate-hidden-process.ps1` passed 455 policy and 1,552
+scheduler checks. The [independent reconstruction](../tools/test-candidate-gaps.py)
+checked 15 simulated schedules including temporary arrivals, returning
+PIDs, slow comparisons and repeated failures. Review covered retirement
+of a repeated lifetime, departure, counter overflow and a missed final
+batch after an earlier revisit. The public-content suite passed 185 tests.
+
+The x64 Release product `E65F067C56E28BD6` passed `--self-test all`
+including 581 console, 114 timeline, 127 image-read and 3,116 command
+checks. The KMON fixture checked the new field in the retained event
+and serialized log and verified repeated stop behavior. A private COW
+sample was observed. Twelve record-event trials passed 27,151 replay
+checks and eight image tests passed. C4244 and C4457 warnings remain.
+
+### Real device with selected Windows jobs
+
+The [owned candidate lab](MANUAL_TEST_CHECKLIST.md#owned-process-candidate-lab)
+used the same [selection and lifetime checks](#owned-process-candidates-on-2026-12-29)
+on Windows 11 x64 28000.3782 with VBS and memory integrity. The parent
+checked each selected child's job, retained process handle and creation
+time. It supplied the list to the production scheduler. Each trial used
+real SPI, Toolhelp and device calls. In replacement trials the parent
+waited for the previous group to exit and started a fresh group before
+each subsequent scan. The first batch used only continuing children.
+Session results were independently reconstructed from the selected
+membership and the timed outcomes of the two boundary calls.
+
+| Start UTC and executable hash prefix | Selected roster | Batches | Successful pairs | Waiting / once / revisited at cutoff, initial only | Max gap ms | Minimum successes per initial candidate |
+|---|---|---:|---:|---:|---:|---:|
+| 11:29:30 `E28607D37EFDB64F` | 193 fixed | 2 | 256 | 0 / 130 / 63 | 140 | 1 |
+| Same run | 193 plus 64 replacements | 7 | 896 | 0 / 0 / 193 | 2,890 | 2 |
+| 11:30:34 `76EA247839FF61D0` | 1,017 fixed | 8 | 998 | 19 / 998 / 0 | 1,297 | 0 |
+| Same run | 1,017 plus 8 replacements | 22 | 2,809 | 0 / 0 / 1,017 | 2,313 | 2 |
+| 11:32:16 `4AFC0CDF11112198` | 257 fixed | 7 | 877 | 0 / 0 / 257 | 532 | 3 |
+| Same run | 1,025 fixed | 22 | 2,816 | 0 / 0 / 1,025 | 1,578 | 2 |
+
+The eight-batch check initially assumed that 1,017 candidates would
+all receive a first visit. It failed. Two batches admitted 109 and
+121 instead of 128. The 19 unattempted children remain in the
+denominator and both conditions failed. The independent calculation
+then used the actual admissions and counted every open wait. The
+two-batch run met the time comparison but fell short on distinct
+revisits. Across the replacement runs, all 384 and 168 arrivals had
+a first success. Thirteen PIDs recurred in the larger run with changed
+creation time. None inherited a previous success.
+
+For a separate CLI check, each pair of session totals and the new
+aggregate went into a simulated event envelope. Using 3,140 and
+3,735 ms as the respective historical comparisons for the first two
+runs, the combined checks returned 3 then 0 in each run. The fixed
+257 and 1,025 runs returned 3 and 0 against 406 and 1,656 ms. The
+257-candidate test exceeded the earlier maximum by 126 ms with a
+different host population. The job contained 1,025 children, of
+which 257 were selected. These historical maxima are observations
+from different sessions. They establish no deployment deadline.
+
+All 30 jobs ended with zero active children, covering 2,787 child
+starts. Each of the three temporary services used the same test-signed
+ABI 17 image `6AEDAE1BB6F25D60`. The test signer matched and its root
+was untrusted. Service stop, deletion and absence checks passed. No
+harness process remained. Candidate selection was controlled. These
+sessions do not establish complete system discovery under CID churn,
+a sustained operational latency bound or cross-build behavior.

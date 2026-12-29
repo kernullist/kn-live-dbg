@@ -266,6 +266,16 @@ one millisecond below it when positive. With unobserved candidates,
 a skipped scan or a prior disconnect, require exit 3 even with a high
 limit. Reject inconsistent terminal times. Compare [results and limits](VALIDATION.md#candidate-gaps-across-a-kmon-session-on-2026-12-28).
 
+Run `--require-initial-revisit` separately and with the interval limit.
+Use the two `--gaps-json` distribution cases with identical interval and
+last-queue results. A single candidate receiving both revisits must
+fail. Splitting the revisits across both candidates must pass. Test
+a missing older field, partial session and empty initial cohort. For
+[owned candidates](VALIDATION.md#distinct-candidate-revisits-on-2026-12-29),
+rebuild each residence from the roster, boundary outcomes and creation
+checks. Retain every unattempted candidate even when all attempted
+pairs succeeded. Record the actual batch limits and host population.
+
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check
 `kmon-lifecycle-regression` for full queues and eviction at the fence.

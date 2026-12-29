@@ -9290,6 +9290,7 @@ static bool TrySubmitHiddenProcessEnd(const HiddenProcessSessionEnd& tail, Submi
         event.Summary = L"Last cross-view candidate queue at worker shutdown";
         event.Evidence[L"session_end_json"] = BuildHiddenProcessSessionEndJson(tail);
         event.Evidence[L"candidate_gaps_json"] = BuildHiddenProcessGapsJson(tail);
+        event.Evidence[L"candidate_revisits_json"] = BuildHiddenProcessRevisitsJson(tail);
         submit(std::move(event));
         return true;
     }
@@ -25452,6 +25453,8 @@ bool KernelMonitorLifecycleSelfTest()
         if (!lastScan || end == rows.end() || std::count_if(rows.begin(), rows.end(), isEnd) != 1 ||
             end->Task != L"measured" || end->ProcessId || end->Evidence.at(L"display_suppressed") != L"true" ||
             end->Evidence.at(L"candidate_gaps_json").find(L"\"status\":\"measured\"") == std::wstring::npos ||
+            end->Evidence.at(L"candidate_revisits_json").find(L"\"tail\":{\"revisited\":1,\"repeat_successes\":1}") ==
+                std::wstring::npos ||
             end->Evidence.at(L"session_end_json").find(L"\"batch\":2,") == std::wstring::npos ||
             end->Evidence.at(L"session_end_json").find(L"\"candidates\":3,") == std::wstring::npos)
         {

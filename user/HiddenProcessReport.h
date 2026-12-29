@@ -133,12 +133,20 @@ struct HiddenProcessGapGroup
     uint64_t MaxMs = 0;
 };
 
+// Count a residence once even if it received several successful revisits.
+struct HiddenProcessRevisits
+{
+    uint64_t Revisited = 0;
+    uint64_t RepeatSuccesses = 0;
+};
+
 struct HiddenProcessGapCohort
 {
     uint64_t Entered = 0, Unattempted = 0;
     HiddenProcessGapGroup First, Revisit;
     HiddenProcessGapGroup LeftWaiting, LeftObserved, Invalidated;
     HiddenProcessGapGroup TailWaiting, TailObserved;
+    HiddenProcessRevisits LeftRepeats, InvalidatedRepeats, TailRepeats;
 };
 
 struct HiddenProcessGaps
@@ -152,6 +160,7 @@ struct HiddenProcessGaps
     bool HasMisses() const { return NoDevice || NoInventory || Failed; }
     void Break(const wchar_t* reason) { if (!Error) { Error = reason; } }
     void Increment(uint64_t& value);
+    void CloseRevisits(HiddenProcessRevisits& group, uint64_t repeats);
     void Add(HiddenProcessGapGroup& group, uint64_t start, uint64_t end);
     void Advance(uint64_t now, uint64_t size);
     void CheckBalance();
@@ -286,6 +295,7 @@ void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessReco
 std::wstring BuildHiddenProcessDiscoveryJson(const HiddenProcessDiscovery& discovery);
 std::wstring BuildHiddenProcessHintJson(const HiddenProcessHintSummary& summary);
 std::wstring BuildHiddenProcessGapsJson(const HiddenProcessSessionEnd& tail);
+std::wstring BuildHiddenProcessRevisitsJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessTurnoverJson(const HiddenProcessScheduling& scheduling);
 std::wstring BuildHiddenProcessArrivalJson(const HiddenProcessScheduling& scheduling);

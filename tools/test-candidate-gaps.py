@@ -136,21 +136,33 @@ def history(case, *, healthy_tight=False, returning=False):
         assert all(len(times[pid]) == 1 for pid in enter.keys() - fixed)
     for name, pids in (("initial", fixed), ("later", enter.keys() - fixed)):
         intervals = defaultdict(list)
+        repeated = dict.fromkeys(("left", "invalidated", "tail"), 0)
+        revisits = repeated.copy()
         for pid in pids:
             observed = times.get(pid, [])
             if observed:
                 intervals["first"].append(observed[0] - enter[pid])
                 intervals["revisit"].extend(b - a for a, b in zip(observed, observed[1:]))
             ending = "left_" if pid in leave else "tail_"
+            if len(observed) > 1:
+                repeated[ending[:-1]] += 1
+                revisits[ending[:-1]] += len(observed) - 1
             ending += "observed" if observed else "waiting"
             intervals[ending].append(leave.get(pid, cutoff) - (observed[-1] if observed else enter[pid]))
         expected = cohort(len(pids), len(pids - attempts), **intervals)
         same(actual[name], expected)
+        same(case["revisits"][name], {key: dict(revisited=n, repeat_successes=revisits[key])
+                                      for key, n in repeated.items()})
     if arrivals:
         assert actual["later"]["first"]["count"] == arrivals * (len(rounds) - 1)
         assert actual["later"]["unattempted"] == 0
     result = API["analyze"](case["end"], actual, (1 << 64) - 1)
     assert result["budget"]["passed"] == (not faults)
+    waiting = sum(not times.get(pid) for pid in fixed)
+    once = sum(len(times.get(pid, ())) == 1 for pid in fixed)
+    same(API["check_revisits"](result, case["revisits"]),
+         dict(status="measured", retained=len(fixed), waiting_for_first=waiting, observed_once=once,
+              revisited=len(fixed) - waiting - once, passed=not waiting and not once))
     label = "tight-readable" if healthy_tight else "tight-faults" if pressure else "normal"
     if returning:
         label = "returning"
@@ -168,6 +180,9 @@ def examples(rows):
         assert expected[row["name"]] == gaps["status"]
         report = API["analyze"](row["end"], gaps, (1 << 64) - 1)
         assert not report["budget"]["passed"]
+        status = API["check_revisits"](report, row["revisits"])
+        assert not status["passed"] and status["status"] == gaps["status"]
+        assert (status["retained"] is None) == (report["cohorts"] is None)
     changed = rows[0]["gaps"]
     # Original 100 conflicts and immediately starts a new wait at 500.
     # 101 left after a success. 102 left after failure. 103 was never tried.
@@ -226,26 +241,76 @@ def corruptions(case):
     print("typed fields checked", count[0])
 
 
-def cli(steady, churn, failed, controls):
+def cli(steady, churn, failed, controls, distribution):
     def line(case, **extra):
         fields = dict(session_end_json=json.dumps(case["end"]), candidate_gaps_json=json.dumps(case["gaps"]))
+        if "revisits" in case:
+            fields["candidate_revisits_json"] = json.dumps(case["revisits"])
         fields.update(extra)
         return json.dumps(dict(seq=12, kind="coverage.process_session_end", evidence=fields)).encode() + b"\n"
 
     with tempfile.TemporaryDirectory(prefix="candidate-gaps-") as directory:
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
-        def run(raw, code, limit=None):
+        def run(raw, code, limit=None, require_revisit=False):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
                 args += ["--max-candidate-gap-ms", str(limit)]
+            if require_revisit:
+                args.append("--require-initial-revisit")
             p = subprocess.run(args, capture_output=True, timeout=60)
             assert p.returncode == code and bool(p.stdout) == (code in (0, 3)), (p.returncode, p.stderr)
             if p.stdout:
                 data = json.loads(p.stdout)
                 assert data["receipt_sha256"] == hashlib.sha256(raw).hexdigest()
                 return data
+        concentrated, distributed = distribution
+        same(concentrated["gaps"], distributed["gaps"])
+        same(concentrated["end"], distributed["end"])
+        assert concentrated["gaps"]["initial"]["revisit"]["count"] == 2
+        for case, repeated in ((concentrated, 1), (distributed, 2)):
+            assert run(line(case), 0, 1)["budget"]["passed"]
+            ok = repeated == 2
+            result = run(line(case), 0 if ok else 3, 1, True)
+            same(result["initial_revisit"], dict(status="measured", retained=2, waiting_for_first=0,
+                                                 observed_once=2 - repeated, revisited=repeated, passed=ok))
+            assert result["budget"]["passed"]
+        assert not run(line(distributed), 3, 0, True)["budget"]["passed"]
+        # Replaying the same successes one batch after an empty first
+        # roster cannot qualify a continuing initial population.
+        only_later = deepcopy(distributed)
+        for name in ("end", "gaps", "revisits"):
+            only_later[name]["batch"] += 1
+        only_later["gaps"]["returned"] += 1
+        for name in ("gaps", "revisits"):
+            item = only_later[name]
+            item["initial"], item["later"] = item["later"], item["initial"]
+        result = run(line(only_later), 3, 1, True)
+        assert result["budget"]["passed"] and result["initial_revisit"]["retained"] == 0
+        # A missed scan keeps the counts but disqualifies the session.
+        partial = deepcopy(distributed)
+        partial["gaps"]["failed"] = 1
+        partial["revisits"]["status"] = partial["gaps"]["status"] = "partial"
+        result = run(line(partial), 3, require_revisit=True)
+        assert result["initial_revisit"]["revisited"] == 2
+        assert not result["initial_revisit"]["passed"]
+        legacy = dict(distributed)
+        del legacy["revisits"]
+        assert "initial_revisit" not in run(line(legacy), 0)
+        assert run(line(legacy), 3, require_revisit=True)["initial_revisit"]["status"] == "missing"
+        for invalid in ("null", "[]", "{}", '{"schema":"x","schema":"x"}', None):
+            run(line(legacy, candidate_revisits_json=invalid), 1)
+        for key in ("batch", "schema", "started_ms", "cutoff_ms", "status", "source_epoch", "initial", "later"):
+            bad = deepcopy(distributed)
+            bad["revisits"][key] = False
+            run(line(bad), 1)
+        for key in ("left", "invalidated", "tail"):
+            for name in ("revisited", "repeat_successes"):
+                for value in (True, -1, 0 if key == "tail" else 1, 3, 1 << 64):
+                    bad = deepcopy(distributed["revisits"])
+                    bad["initial"][key][name] = value
+                    reject(lambda: API["check_revisits"](API["analyze"](distributed["end"], distributed["gaps"]), bad))
         # Both candidates succeeded initially. Only one succeeded in
         # batch two. A second zero-duration revisit cannot fit either batch.
         pair = dict(end=dict(scope="last_candidate_queue", status="measured", batch=2, source_epoch=1,
@@ -259,6 +324,15 @@ def cli(steady, churn, failed, controls):
                               no_device=0, no_inventory=0, failed=0, later=cohort(0, 0),
                               initial=cohort(2, 0, first=[0, 0], revisit=[0], tail_observed=[1, 1])))
         assert run(line(pair), 0, 1)["budget"]["passed"]
+        # In two batches only one of these two residences can have
+        # repeated, since only one was successful in the final batch.
+        pair["revisits"] = deepcopy(concentrated["revisits"])
+        pair["revisits"]["batch"] = 2
+        pair["revisits"]["initial"]["tail"]["repeat_successes"] = 1
+        assert run(line(pair), 3, 1, True)["initial_revisit"]["observed_once"] == 1
+        pair["revisits"]["initial"]["tail"]["revisited"] = 2
+        run(line(pair), 1)
+        del pair["revisits"]
         pair["gaps"]["initial"]["revisit"]["count"] = 2
         run(line(pair), 1, 1)
         body = line(steady)
@@ -272,6 +346,7 @@ def cli(steady, churn, failed, controls):
         assert not run(body, 3, peak - 1)["budget"]["passed"]
         churn_peak = run(line(churn), 0, (1 << 64) - 1)["max_gap_ms"]
         assert run(line(churn), 0, churn_peak)["budget"]["passed"]
+        assert run(line(churn), 0, churn_peak, True)["initial_revisit"]["passed"]
         assert not run(line(churn), 3, churn_peak - 1)["budget"]["passed"]
         assert not run(line(failed), 3, (1 << 64) - 1)["budget"]["passed"]
         for row in controls:
@@ -327,7 +402,7 @@ def main():
         history(case, returning=True)
     examples(payload["examples"])
     corruptions(series[-1])
-    cli(series[4], series[6], series[7], payload["examples"])
+    cli(series[4], series[6], series[7], payload["examples"], payload["distribution"])
     print("candidate residence and closed-log controls passed")
 
 

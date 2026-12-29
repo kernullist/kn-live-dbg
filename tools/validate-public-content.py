@@ -2931,10 +2931,12 @@ DETACHED_FIELD_SETS = LOADER_WINDOW_FIELDS + RETAINED_FIELDS + READY_ORIGIN_FIEL
     ("record_ordinal", "header_process_id", "payload_pid", "image_base"),
 ))
 EVIDENCE_OBJECT_START = re.compile(r'(?m)^[ \t,]*(\{)\s*"')
-PROCESS_SCAN_SCHEMAS = ("kn.process_cid_attempts.v1", "kn.process_discovery.v1")
+PROCESS_SCAN_SCHEMAS = ("kn.process_cid_attempts.v1", "kn.process_discovery.v1",
+                        "kn.candidate_revisits.v1", "kn.candidate_gaps.v1")
 PROCESS_SCAN_MARKERS = (*PROCESS_SCAN_SCHEMAS, '"arrival_reservation"', '"arrival_reservation_json"', '"single_cost"',
                         '"cid_attempts"', '"setup_reads"', '"nonempty_visited"', '"classification"',
-                        '"owner_projection"', '"eligible_by_mask"')
+                        '"owner_projection"', '"eligible_by_mask"', '"candidate_revisits_json"',
+                        '"candidate_gaps_json"', '"repeat_successes"', '"observed_once"')
 PROCESS_SCAN_FIELDS = (
     frozenset(("arrival_reservation_json",)), frozenset(("arrival_reservation",)),
     frozenset(("entered", "reserved", "paired", "single_cost")),
@@ -2942,6 +2944,9 @@ PROCESS_SCAN_FIELDS = (
     frozenset(("sequence", "outcome", "reads", "classification")),
     frozenset(("nonempty_visited", "unclassified", "system_seen")),
     frozenset(("owner_projection",)), frozenset(("eligible_by_mask", "reserved_by_mask")),
+    frozenset(("candidate_revisits_json",)), frozenset(("candidate_gaps_json",)),
+    frozenset(("revisited", "repeat_successes")),
+    frozenset(("retained", "waiting_for_first", "observed_once", "revisited")),
 )
 IMAGE_PERMISSION_SCHEMAS = ("kn.image_permission_queries.v1", "kn.image_permission_queries.v2",
                             "kn.image_permission_queries.v3", "kn.native_connection_test.v1",

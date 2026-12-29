@@ -4317,6 +4317,9 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             const auto it = std::find_if(rows.begin(), rows.end(), isEnd);
             require(it != rows.end() && std::count_if(rows.begin(), rows.end(), isEnd) == 1, "end-one");
             const auto& gaps = it->Evidence.at(L"candidate_gaps_json");
+            const auto& revisits = it->Evidence.at(L"candidate_revisits_json");
+            require(revisits.find(L"\"status\":\"partial\"") != std::wstring::npos &&
+                revisits.find(L"\"tail\":{\"revisited\":1,\"repeat_successes\":1}") != std::wstring::npos, "end-revisits");
             require(gaps.find(L"\"status\":\"partial\"") != std::wstring::npos &&
                 gaps.find(L"\"no_device\":1,") != std::wstring::npos &&
                 gaps.find(L"\"initial\":{\"entered\":3,") != std::wstring::npos &&
@@ -4324,6 +4327,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             uint64_t oldUs = 0, newUs = 0;
             std::string line;
             require(KmonCompareEventFormat(*it, true, &oldUs, &newUs, &line) &&
+                line.find("\\\"schema\\\":\\\"kn.candidate_revisits.v1\\\"") != std::string::npos &&
                 line.find("\\\"open_histories\\\":{\\\"count\\\":1,") != std::string::npos &&
                 bytes.find(line) != std::string::npos, "end-line");
             require(run.Stop(nullptr) && run.LogHandle == INVALID_HANDLE_VALUE &&

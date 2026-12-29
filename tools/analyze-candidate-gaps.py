@@ -179,7 +179,52 @@ def analyze(end, gaps, limit=None):
     return report
 
 
-def live_log(path, limit=None):
+def check_revisits(report, visits):
+    gaps = report["gaps"]
+    binding = {"status", "batch", "cutoff_ms", "source_epoch", "started_ms"}
+    require(type(visits) is dict and set(visits) == binding | {"schema", "initial", "later"}
+            and visits["schema"] == "kn.candidate_revisits.v1")
+    for key in binding:
+        require(type(visits[key]) is type(gaps[key]) and visits[key] == gaps[key])
+    result = dict(status=gaps["status"], retained=None, waiting_for_first=None,
+                  observed_once=None, revisited=None, passed=False)
+    if report["cohorts"] is None:
+        require(visits["initial"] is None and visits["later"] is None)
+        return result
+
+    min_final = 0
+    for name in ("initial", "later"):
+        cohort, groups = gaps[name], visits[name]
+        require(type(groups) is dict and set(groups) == {"left", "invalidated", "tail"})
+        batches = gaps["batch"] - int(name == "later")
+        total = 0
+        for key, interval in (("left", "left_observed"), ("invalidated", "invalidated"), ("tail", "tail_observed")):
+            group = groups[key]
+            require(type(group) is dict and set(group) == {"revisited", "repeat_successes"})
+            revisited, repeats = group["revisited"], group["repeat_successes"]
+            observed = cohort[interval]["count"]
+            # Neither a departed residence nor a retired lifetime can have
+            # succeeded in the batch which closed it.
+            slots = batches - int(key != "tail")
+            require(count(revisited) and count(repeats) and revisited <= observed
+                    and (slots > 0 or not observed)
+                    and revisited <= repeats <= revisited * max(0, slots - 1))
+            total += repeats
+            if key == "tail":
+                # At most slots-2 repeats per revisited residence could
+                # precede the final batch. First successes also use a slot.
+                min_final += observed if slots == 1 else max(0, repeats - revisited * max(0, slots - 2))
+        require(total == cohort["revisit"]["count"])
+    require(min_final <= report["end"]["last_successful"]["count"])
+    waiting = gaps["initial"]["tail_waiting"]["count"]
+    observed = gaps["initial"]["tail_observed"]["count"]
+    repeated = visits["initial"]["tail"]["revisited"]
+    result.update(retained=waiting + observed, waiting_for_first=waiting, observed_once=observed - repeated,
+                  revisited=repeated, passed=gaps["status"] == "measured" and 0 < repeated == waiting + observed)
+    return result
+
+
+def live_log(path, limit=None, require_initial_revisit=False):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
@@ -203,6 +248,14 @@ def live_log(path, limit=None):
             require(receipt is None and type(fields) is dict and type(fields["session_end_json"]) is str
                     and type(fields["candidate_gaps_json"]) is str)
             receipt = analyze(decode(fields["session_end_json"]), decode(fields["candidate_gaps_json"]), limit)
+            if "candidate_revisits_json" in fields:
+                require(type(fields["candidate_revisits_json"]) is str)
+                visits = decode(fields["candidate_revisits_json"])
+                receipt["initial_revisit"] = check_revisits(receipt, visits)
+                receipt["revisits"] = visits
+            elif require_initial_revisit:
+                receipt["initial_revisit"] = dict(status="missing", retained=None, waiting_for_first=None,
+                                                  observed_once=None, revisited=None, passed=False)
             require(receipt["end"]["batch"] or any(receipt["gaps"][k] for k in ("no_device", "no_inventory", "failed")))
             receipt.update(line=line, sequence=row["seq"])
         require(offset == before[2] and before == version(os.fstat(stream.fileno())) == version(path.stat()))
@@ -216,12 +269,17 @@ def main():
     parser.add_argument("--live-log", type=Path, required=True, help="private KMON JSONL with one candidate session end")
     parser.add_argument("--max-candidate-gap-ms", type=int, metavar="N",
                         help="require complete scheduling coverage and a maximum interval of N milliseconds")
+    parser.add_argument("--require-initial-revisit", action="store_true",
+                        help="require a measured session with at least one continuing initial candidate "
+                             "and a successful revisit for every such candidate")
     args = parser.parse_args()
     if args.max_candidate_gap_ms is not None and not count(args.max_candidate_gap_ms):
         parser.error("limit must be an unsigned 64-bit integer")
-    result = live_log(args.live_log, args.max_candidate_gap_ms)
+    result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit)
     print(json.dumps(result, separators=(",", ":")))
-    return 3 if "budget" in result and not result["budget"]["passed"] else 0
+    missed = (("budget" in result and not result["budget"]["passed"]) or
+              (args.require_initial_revisit and not result["initial_revisit"]["passed"]))
+    return 3 if missed else 0
 
 
 if __name__ == "__main__":

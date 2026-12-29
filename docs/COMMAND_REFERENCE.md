@@ -10491,6 +10491,7 @@ No device is opened. Set the limit before measuring a workload. The
 ```powershell
 python tools/analyze-candidate-gaps.py --live-log $log
 python tools/analyze-candidate-gaps.py --live-log $log --max-candidate-gap-ms 60000
+python tools/analyze-candidate-gaps.py --live-log $log --max-candidate-gap-ms 60000 --require-initial-revisit
 ```
 
 Exit 1 with no report indicates unusable input, including an older
@@ -10501,6 +10502,26 @@ before interpreting any counts. The optional limit requires a measured
 session, at least one candidate, a first success for every residence
 and no interval longer than the limit. Exit 3 keeps the report with
 `budget.passed=false` if any of these conditions fails.
+
+Use `--require-initial-revisit` with or without a time limit to check
+that every continuing initial candidate succeeded at least twice.
+The session must be measured and at least one initial candidate must
+remain. With both options, both checks must pass. Exit 3 preserves the
+report when the requested coverage is absent. Older events lacking
+`candidate_revisits_json` remain readable. With the new option they
+report `initial_revisit.status=missing` and cannot pass. A malformed
+record or one that disagrees with the other aggregates gives exit 1.
+
+`initial_revisit.retained` counts first-batch residences still present
+without an intervening departure or invalidation. The partition is
+`waiting_for_first`, `observed_once` and `revisited`. On partial
+sessions the counts remain visible with `passed=false`. The
+`kn.candidate_revisits.v1` record also retains the `later` cohort.
+Within each cohort, `left`, `invalidated` and `tail` each report
+distinct `revisited` residences and the total `repeat_successes`
+after their first success. These counts cover the observed session.
+They cannot establish a future deadline or a continuously live process.
+See the [collection rules](ARCHITECTURE.md#distinct-candidates-with-successful-revisits).
 
 | Field in the session report | Meaning |
 | --- | --- |

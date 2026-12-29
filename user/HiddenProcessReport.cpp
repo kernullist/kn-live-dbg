@@ -157,12 +157,55 @@ std::wstring BuildHiddenProcessHintJson(const HiddenProcessHintSummary& s)
     return json.str();
 }
 
+static const wchar_t* CandidateGapStatus(const HiddenProcessSessionEnd& tail)
+{
+    const auto& g = tail.Gaps;
+    return g.Error ? g.Error : !tail.Batch ? L"not_run" :
+        g.HasMisses() || g.Incomplete ? L"partial" : L"measured";
+}
+
+std::wstring BuildHiddenProcessRevisitsJson(const HiddenProcessSessionEnd& tail)
+{
+    const auto& g = tail.Gaps;
+    const bool timed = tail.Timed && !g.Error;
+    std::wostringstream json;
+    json.exceptions(std::ios::failbit | std::ios::badbit);
+    json.imbue(std::locale::classic());
+    json << L"{\"schema\":\"kn.candidate_revisits.v1\",\"status\":\"" << CandidateGapStatus(tail) << L"\""
+        << L",\"batch\":" << tail.Batch << L",\"cutoff_ms\":" << tail.CutoffMs
+        << L",\"source_epoch\":" << Measured(timed, tail.Epoch)
+        << L",\"started_ms\":" << Measured(timed, g.StartMs);
+    const auto group = [&](const HiddenProcessRevisits& counts)
+    {
+        json << L"{\"revisited\":" << counts.Revisited << L",\"repeat_successes\":" << counts.RepeatSuccesses << L"}";
+    };
+    const auto cohort = [&](const wchar_t* name, const HiddenProcessGapCohort& c)
+    {
+        json << L",\"" << name << L"\":";
+        if (!timed)
+        {
+            json << L"null";
+            return;
+        }
+        json << L"{\"left\":";
+        group(c.LeftRepeats);
+        json << L",\"invalidated\":";
+        group(c.InvalidatedRepeats);
+        json << L",\"tail\":";
+        group(c.TailRepeats);
+        json << L"}";
+    };
+    cohort(L"initial", g.Initial);
+    cohort(L"later", g.Later);
+    json << L"}";
+    return json.str();
+}
+
 std::wstring BuildHiddenProcessGapsJson(const HiddenProcessSessionEnd& tail)
 {
     const auto& g = tail.Gaps;
     const bool timed = tail.Timed && !g.Error;
-    const auto* status = g.Error ? g.Error : !tail.Batch ? L"not_run" :
-        g.HasMisses() || g.Incomplete ? L"partial" : L"measured";
+    const auto* status = CandidateGapStatus(tail);
     std::wostringstream json;
     json.exceptions(std::ios::failbit | std::ios::badbit);
     json << L"{\"scope\":\"candidate_residence\",\"status\":\"" << status << L"\""

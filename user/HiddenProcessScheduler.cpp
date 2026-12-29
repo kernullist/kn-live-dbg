@@ -237,6 +237,20 @@ void HiddenProcessGaps::Increment(uint64_t& value)
     else { ++value; }
 }
 
+void HiddenProcessGaps::CloseRevisits(HiddenProcessRevisits& group, uint64_t repeats)
+{
+    if (repeats)
+    {
+        if (repeats > UINT64_MAX - group.RepeatSuccesses)
+        {
+            Break(L"overflow");
+            return;
+        }
+        Increment(group.Revisited);
+        group.RepeatSuccesses += repeats;
+    }
+}
+
 void HiddenProcessGaps::Add(HiddenProcessGapGroup& group, uint64_t start, uint64_t end)
 {
     if (end < start) { Break(L"clock_conflict"); return; }
@@ -271,6 +285,18 @@ void HiddenProcessGaps::CheckBalance()
             available -= count;
             return true;
         };
+        auto repeats = c.Revisit.Count;
+        const auto reconcile = [&](const HiddenProcessRevisits& group, uint64_t observed)
+        {
+            return group.Revisited <= observed && group.Revisited <= group.RepeatSuccesses &&
+                (group.Revisited || !group.RepeatSuccesses) && consume(repeats, group.RepeatSuccesses);
+        };
+        if (!reconcile(c.LeftRepeats, c.LeftObserved.Count) ||
+            !reconcile(c.InvalidatedRepeats, c.Invalidated.Count) ||
+            !reconcile(c.TailRepeats, c.TailObserved.Count) || repeats)
+        {
+            Break(L"inconsistent");
+        }
         auto waiting = c.Entered, observed = c.First.Count;
         if (!consume(waiting, c.First.Count) || c.Unattempted > waiting ||
             !consume(waiting, c.LeftWaiting.Count) || waiting != c.TailWaiting.Count ||
@@ -309,6 +335,7 @@ void HiddenProcessScheduler::CloseGap(const Pending& pending, uint64_t at, bool 
     else
     {
         Gaps.Add(final ? c.TailObserved : c.LeftObserved, pending.Success.FinishedMs, at);
+        Gaps.CloseRevisits(final ? c.TailRepeats : c.LeftRepeats, pending.Success.RepeatSuccesses);
     }
 }
 
@@ -562,6 +589,7 @@ void HiddenProcessScheduler::MeasureVisit(HiddenProcessRecord& record, const Hid
         {
             auto& retired = pending.Initial ? Gaps.Initial : Gaps.Later;
             Gaps.Add(retired.Invalidated, previous.FinishedMs, stats.StartedMs);
+            Gaps.CloseRevisits(retired.InvalidatedRepeats, previous.RepeatSuccesses);
             // This batch starts a new PID wait. Never bridge a changed
             // lifetime with a revisit or assign the old wait to the new one.
             pending.Initial = false;
@@ -661,12 +689,16 @@ void HiddenProcessScheduler::MeasureVisit(HiddenProcessRecord& record, const Hid
     if (previous.Object != 0)
     {
         visit.State = HiddenProcessVisitState::Revisit;
+        Gaps.Increment(previous.RepeatSuccesses);
         ++stats.SuccessRevisits;
         stats.MaxRevisitMs = (std::max)(stats.MaxRevisitMs, visit.AfterFinishedMs - previous.FinishedMs);
         stats.MaxBetweenWindowsMs = (std::max)(stats.MaxBetweenWindowsMs,
             visit.BeforeStartedMs - previous.FinishedMs);
     }
-    previous = {q.After.Eprocess, q.After.CreateTime, visit.AfterFinishedMs, 0};
+    previous.Object = q.After.Eprocess;
+    previous.Created = q.After.CreateTime;
+    previous.FinishedMs = visit.AfterFinishedMs;
+    previous.MissedBatches = 0;
 }
 
 void HiddenProcessScheduler::Qualify(HiddenProcessQualificationSource& source,
