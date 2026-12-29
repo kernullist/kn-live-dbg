@@ -6,6 +6,32 @@
 #include <io.h>
 #include <fcntl.h>
 
+static bool CheckMemberPaths(const EvidencePrivacyGuard& guard, const std::wstring& root)
+{
+    const std::wstring expected = L"\\\\?\\" + root + L"\\images\\probe.kncapture";
+    if (guard.NativeMemberPath(root + L"\\images/probe.kncapture") != expected ||
+        guard.NativeMemberPath(root + L"\\probe.knstreamref") != L"\\\\?\\" + root + L"\\probe.knstreamref")
+    {
+        return false;
+    }
+    const std::wstring rejected[] =
+    {
+        root, root + L"\\", root + L"-other\\probe.kncapture", L"probe.kncapture", expected,
+        root + L"\\images\\..\\probe.kncapture", root + L"\\.\\probe.kncapture",
+        root + L"\\..\\other\\probe.kncapture", root + L"\\images\\NUL.kncapture",
+        root + L"\\images\\probe.kncapture:stream", root + L"\\images\\probe.kncapture.",
+        root + L"\\images \\probe.kncapture", root + L"\\file" + L'\0' + L"ignored"
+    };
+    for (const auto& name : rejected)
+    {
+        if (!guard.NativeMemberPath(name).empty())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     _setmode(_fileno(stdout), _O_U8TEXT);
@@ -38,8 +64,17 @@ int wmain(int argc, wchar_t** argv)
     if (action == L"guard")
     {
         EvidencePrivacyGuard guard; EvidencePrivacyReport report;
+        if (!guard.NativeMemberPath(root + L"\\probe.kncapture").empty())
+        {
+            return 4;
+        }
         if (!guard.Open(root, true, &report)) { return 1; }
+        const auto pinned = report.RootPath;
         if (guard.Open(root, true, &report) || report.Issue != L"privacy_guard_already_open") { return 3; }
+        if (!CheckMemberPaths(guard, pinned))
+        {
+            return 5;
+        }
         // A rejected second Open must retain the first guard's leases.
         std::wcout << L"[privacy.stage] guarded" << std::endl;
         std::string input; std::getline(std::cin, input); return 0;

@@ -568,6 +568,20 @@ case creation. A missed stop or unexpected console member fails the
 trial. Verify child cleanup and retain only private test output.
 [Observed results](VALIDATION.md#owned-image-replay-on-2026-12-29)
 
+<a id="private-member-paths"></a>
+
+**Private image member paths**
+
+Use the harnesses and product from the [loaded image test](#owned-image-replay)
+with `tools/validate-image-approval-journal.ps1` and the same options.
+The validator makes the final capture path 259 UTF-16 units long,
+including a supplementary character. Verify the published bytes, closed
+retry, file identity, timestamp, refusal of a conflicting file and
+recovery after the fixture removes its own sentinel. Check all nine
+interruption boundaries and run `tools/validate-evidence-privacy.ps1`
+for admitted, uninitialized and mismatched root names. Record EFS
+results separately. [Windows results](VALIDATION.md#private-image-member-paths-on-2026-12-29)
+
 ## Live-host prerequisites
 
 - Use a Windows x64 lab host/VM with the required signing configuration and

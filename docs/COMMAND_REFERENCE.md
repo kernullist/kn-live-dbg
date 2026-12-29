@@ -1325,6 +1325,13 @@ driver. It preserves the source directory and does not encrypt that old copy.
 Root/reference limits are 4 MiB/64 MiB. See
 [direct capture collections](ARCHITECTURE.md#direct-image-capture-collections).
 
+Use the ordinary local path to the private store. The private image
+publisher now handles an internal `.pending-` suffix that crosses the
+usual Windows path limit. The [path test](VALIDATION.md#private-image-member-paths-on-2026-12-29)
+covers a 259-unit final capture path in UTF-16. Longer final names,
+volume component limits and access checks still depend on the reader
+and filesystem. Check the returned issue and committed state before retrying.
+
 `KnLiveDbg.exe --offline !kmon assess-image <directory|managed.kncapture|slice.knslice|sweep.knsweep> <changes.knchange> <policy.knapproval> <policy-sha256> /json`
 evaluates authorized changes without new target reads or file writes. The final
 argument is the lower-case SHA-256 obtained through the analyst's approval

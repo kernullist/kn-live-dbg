@@ -201,6 +201,7 @@ struct EvidencePrivacyGuard::Impl
     std::vector<Handle> Directories;
     Handle Policy{nullptr, &CloseHandle};
     std::wstring OwnerSid;
+    std::wstring MemberPrefix;
     bool EfsRequired = false;
 };
 EvidencePrivacyGuard::EvidencePrivacyGuard() : Data(std::make_unique<Impl>()) {}
@@ -241,6 +242,7 @@ bool EvidencePrivacyGuard::Open(const std::wstring& root, bool audit, EvidencePr
             { return fail(L"private_store_root_or_policy_protection_mismatch"); }
         out.RootAclVerified = true; out.CheckedEntries = audit ? 0 : 1;
         if (audit && !Audit(path, &out, residentOnly)) { const auto issue = out.Issue; return fail(issue.c_str()); }
+        Data->MemberPrefix = path.make_preferred().wstring() + L"\\";
         Data->OwnerSid = out.OwnerSid; Data->EfsRequired = out.EfsRequired;
         out.Status = L"ready"; if (report) { *report = out; } return true;
     }
@@ -249,6 +251,24 @@ bool EvidencePrivacyGuard::Open(const std::wstring& root, bool audit, EvidencePr
 bool EvidencePrivacyGuard::CheckFile(HANDLE file) const
 {
     return Data->Policy && Attributes(file, false, Data->EfsRequired) && PrivateAcl(file, Data->OwnerSid, false);
+}
+
+std::wstring EvidencePrivacyGuard::NativeMemberPath(const std::wstring& path) const
+{
+    // An extended path skips ordinary Win32 normalization. Accept only the
+    // existing local spelling under the pinned root, with native separators.
+    fs::path resolved;
+    if (!Data->Policy || Data->MemberPrefix.empty() || !Resolve(path, &resolved))
+    {
+        return {};
+    }
+    const auto& name = resolved.make_preferred().native();
+    if (name != fs::path(path).make_preferred().native() || name.size() <= Data->MemberPrefix.size() ||
+        name.compare(0, Data->MemberPrefix.size(), Data->MemberPrefix) != 0)
+    {
+        return {};
+    }
+    return Native(resolved);
 }
 
 EvidencePrivacyReport InitializeEvidencePrivateStore(const std::wstring& root, bool efs, const std::function<void(const wchar_t*)>& observer)

@@ -37359,3 +37359,49 @@ failure. A 235-character capture path produced a 260-character pending
 path and failed before the requested commit boundary in both harness and
 product. A shorter copy of the same 109 input files passed 676 harness
 and 690 product checks. The short-root control does not close the issue.
+
+## Private image member paths on 2026-12-29
+
+A separate run varied only the store path for the
+[approval journal](../tools/test-image-approval-journal.py). The x64
+harness and controller each used the original recipe fixtures. The
+capture names ranged from 223 through 259 UTF-16 units. The ordinary
+pending name length was calculated from the destination, PID, uptime
+and sequence digits. In the baseline, 259 units passed and 260 failed.
+Some deeper stores failed on the reference before reaching the capture.
+
+| Same 15 path lengths | Archived before | Archived after | Pending files left after return |
+| --- | ---: | ---: | ---: |
+| Harness | 7 | 15 | 0 |
+| Controller | 7 | 15 | 0 |
+
+The [permanent test](MANUAL_TEST_CHECKLIST.md#private-member-paths) fixes
+the final capture name at 259 UTF-16 units regardless of the PID or
+uptime. Both previous binaries failed this test on reference publication.
+After the [publisher change](ARCHITECTURE.md#pending-paths-for-private-image-members)
+the same directory and inputs passed 721 harness and 735 product checks
+including all nine stop points. A second store of equal length kept a
+conflicting file's bytes, file ID and last write time. The retry closed
+after the test explicitly removed its sentinel. The exact retry of the
+first store left the original file and assessment unchanged.
+
+The [privacy fixture](../tools/evidence-privacy-selftest.cpp) checked two
+valid spellings, 13 rejected names and a guard with no open policy.
+The privacy suites passed 787 harness and 797 product checks, including
+EFS and four interrupted operations. The scoped approval suites passed
+1,836 and 1,847 checks plus 108 and 128 dependency checks. Direct
+journals passed 591 and 614. The four live loaded-image cases passed
+234 again. The process source and archive checks passed 127 and 541.
+
+The timeline test replayed 11 relocated events each under ACL and EFS
+protection. It also replayed a 64 MiB reference after a stop before
+rename, a subsequent publication and removal of the source and store.
+The controller passed its full self-test, including 581 console, 114
+timeline and 127 KMON image checks. The native read suite passed 1,963
+driver-free checks. The controller repeated existing C4457 and C4244
+warnings. The timeline fixture repeated the C4744 alignment diagnostic
+for `KmonHuntIndex::NextQueryEpoch`.
+
+These were local Windows filesystem and user-mode tests. They did not
+test final names beyond 259 units, network shares, other volumes, power
+loss or changes to host long-path policy. No driver was required.

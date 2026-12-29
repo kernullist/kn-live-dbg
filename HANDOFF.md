@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · P06 긴 임시 경로에서 비공개 이미지 게시
+
+**[자체 DLL 판정 재생](docs/VALIDATION.md#owned-image-replay-on-2026-12-29)은 `e039ad92`까지 원격 `main`과 일치했다.** 직전 인수인계의 긴 경로 문제를 수정했다. [검증된 비공개 저장소 경로](docs/ARCHITECTURE.md#pending-paths-for-private-image-members)에만 확장 경로 표기를 적용한다. 기존 파일 교체 금지, 쓰기 전 실제 핸들 검사와 읽기 시 해시 확인을 유지했다.
+
+[동일한 15가지 경로](docs/VALIDATION.md#private-image-member-paths-on-2026-12-29)에서 시험 도구와 제품이 각각 7건에서 15건 성공으로 개선됐다. 최종 파일 경로가 UTF-16 259단위인 경우와 충돌·복구를 포함해 승인 저널 721개·735개, 실제 자체 DLL 234개를 통과했다. 259단위 초과의 최종 경로, 다른 볼륨과 전원 차단은 미검증이다.
+
+### 재개 순서
+
+1. 작업 트리와 잔여 장치를 확인한다. [Gate 0의 F02·F06](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에서 P04의 컴파일 계약, 실제 출처·주소·판정 범위와 P14의 실행 정책 거부를 대조한다. 미탐사, 지원하지 않음, 정책 차단과 시도 후 실패를 구분한다.
+2. P01의 일반 탐색과 고부하 관측 기한, P16의 독립 분모를 점검한다. VS1의 실제 참조 관계와 타임라인 연결은 원본 범위와 수명 제약을 유지한다.
+3. [기본 장치 검사](docs/MANUAL_TEST_CHECKLIST.md#native-connection-lab)와 [사용자 모드 검증](docs/MANUAL_TEST_CHECKLIST.md#private-member-paths)을 구분한다. LA57, 큰 페이지, 물리 복사 오류와 AddressSanitizer는 미검증이다. Gate 0부터 4까지 전체 종료 판정은 보류한다.
+
+---
+
 ## 2026-12-29 · VS1 자체 DLL의 원본 종료 후 판정 재생
 
 **P02는 `b09e561f`까지 원격 `main`과 일치했다.** [P03·P06 실제 Windows 시험](docs/VALIDATION.md#owned-image-replay-on-2026-12-29)에서 동일한 DLL의 정상 재배치, 사전 승인한 1바이트 변경, 읽기 거부와 Ctrl+Break를 대조했다. 원본 파일과 프로세스, 직접 수집본 및 외부 승인 자료를 제거한 뒤 저장소에서 원래 범위의 판정을 재현했다. 미검증 두 건은 여전히 공백으로 분류된다. 프로세스 핸들 경로만 검증했으며 커널 읽기와 실행·파일 수명은 별도다.

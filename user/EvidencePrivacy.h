@@ -26,6 +26,8 @@ public:
     EvidencePrivacyGuard& operator=(const EvidencePrivacyGuard&) = delete;
     bool Open(const std::wstring& root, bool audit, EvidencePrivacyReport* report, bool residentOnly = false);
     bool CheckFile(HANDLE file) const;
+    // Name conversion only. Callers still pin subdirectories and admit the actual file handle.
+    std::wstring NativeMemberPath(const std::wstring& path) const;
 private:
     struct Impl;
     std::unique_ptr<Impl> Data;

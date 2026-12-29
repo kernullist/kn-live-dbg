@@ -14958,6 +14958,27 @@ original-policy replay and private original-hash linkage; archival alone does
 not authorize disclosure. Neither operation authenticates the collector or establishes
 execution, lifetime continuity, complete capture coverage or approved changes.
 
+### Pending paths for private image members
+
+The [private publisher](../user/EvidenceArtifactPublication.h) keeps the
+ordinary member name for lookup and reopening. For creation it asks the
+[open privacy guard](../user/EvidencePrivacy.cpp) for the extended local
+name under the pinned root. The guard runs the original local path checks,
+requires the same spelling after separator conversion and checks the
+root prefix including its final separator. These checks matter because
+the [extended Windows path form](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
+skips ordinary normalization. The ordinary final path must remain usable
+by the reader.
+
+The temporary suffix still includes the process, tick and sequence.
+Both the sibling and its final destination now use the extended name
+in the [create-new and handle rename](../user/ReferenceArtifact.cpp).
+Caller-held directories, file admission before writing, the reference
+size limit and exact-byte reuse after a lost race still apply. A name
+check alone cannot prove ownership or prevent directory substitution.
+The journal still requires each verified member before committing.
+[Windows path trials](VALIDATION.md#private-image-member-paths-on-2026-12-29)
+
 ### Replaying one loaded image after exit
 
 The [Windows test](../tools/test-mapped-image-journal.py) follows the

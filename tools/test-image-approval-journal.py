@@ -163,6 +163,47 @@ def main():
         init(store)
         baseline = archive(inputs, store)
         check(baseline["committed"] and baseline["closed"] and baseline["indexed"] and not baseline["historical_root_reused"], "new collection closed")
+
+        # The final member fits ordinary Win32 access including its terminator.
+        # Its temporary sibling always crosses MAX_PATH, independent of PID and uptime.
+        def units(path):
+            return len(str(path).encode("utf-16-le")) // 2
+
+        prefix = "long-\U0001f4c1-"
+        padding = 259 - units(sandbox / prefix / baseline["capture_path"])
+        check(padding >= 0, "use a shorter fixture directory for the 259-unit final path")
+        long_store = sandbox / (prefix + "x" * padding)
+        long_capture = long_store / baseline["capture_path"]
+        check(units(long_capture) == 259, "count path length in UTF-16 code units")
+        init(long_store)
+        long_result = archive(inputs, long_store)
+        check(long_result["closed"] and long_result["indexed"] and long_result["committed"] and
+              long_capture.read_bytes() == (inputs[0] / "recipe.knverify").read_bytes(),
+              "pending suffix does not shorten the supported capture path")
+        before_retry = files(long_store)
+        before_file = long_capture.stat()
+        check(archive(inputs, long_store)["historical_root_reused"] and files(long_store) == before_retry and
+              long_capture.stat().st_ino == before_file.st_ino and
+              long_capture.stat().st_mtime_ns == before_file.st_mtime_ns,
+              "long member retry reuses identical evidence")
+        oracle(long_store, recover(long_store))
+        replay(long_store / long_result["approval_path"], inputs[3])
+        check(not list(long_store.rglob("*.pending-*")), "no pending sibling after normal publication")
+
+        conflict = sandbox / (prefix.replace("long", "deny") + "x" * padding)
+        init(conflict)
+        other = conflict / baseline["capture_path"]
+        other.parent.mkdir()
+        other.write_bytes(b"owned capture sentinel")
+        stamp = other.stat()
+        rejected = archive(inputs, conflict, code=1)
+        check(rejected["issue"] == "capture_publication_failed" and not rejected["committed"] and
+              other.read_bytes() == b"owned capture sentinel" and other.stat().st_ino == stamp.st_ino and
+              other.stat().st_mtime_ns == stamp.st_mtime_ns and not list(conflict.rglob("*.pending-*")),
+              "a conflicting long capture survives a refused publication without replacement")
+        other.unlink()
+        check(archive(inputs, conflict)["closed"], "long capture can resume after explicit fixture repair")
+
         root_path = store / baseline["approval_path"]
         pub = json.loads(root_path.read_bytes())["payload"]
         check(pub["policy_sha256"] == inputs[3] and pub["capture_sha256"] == sha((inputs[0] / "recipe.knverify").read_bytes()), "physical inputs bound to original result")
@@ -318,7 +359,9 @@ def main():
             saved_root = None
             try:
                 line = observed.get(timeout=60)
-                check(json.loads(line).get("stage") == stage and actor.poll() is None, "termination follows an observed publication boundary")
+                marker = json.loads(line)
+                check(marker.get("stage") == stage and actor.poll() is None,
+                      f"expected publication boundary {stage}, issue={marker.get('issue')}, observed={marker.get('stage')}")
                 archive(inputs, root, code=1)
                 inventory(root, code=1)
                 if stage == "reference":

@@ -26,6 +26,11 @@ namespace evidence_artifact_publication
     inline bool Retain(const std::filesystem::path& path, const std::vector<uint8_t>& bytes, const std::wstring& hash,
         EvidencePrivacyGuard& privacy, std::unique_ptr<SchemaArtifact>* lease, bool* created)
     {
+        const auto native = privacy.NativeMemberPath(path.wstring());
+        if (native.empty() || bytes.empty() || bytes.size() > ReferenceArtifactMaxBytes)
+        {
+            return false;
+        }
         const auto acquire = [&]()
         {
             auto file = std::make_unique<SchemaArtifact>();
@@ -37,7 +42,12 @@ namespace evidence_artifact_publication
         if (acquire()) { return true; }
         const auto attributes = GetFileAttributesW(path.c_str());
         if (attributes != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) { return false; }
-        *created = PublishReferenceArtifact(path.wstring(), bytes, nullptr, [&](HANDLE file) { return privacy.CheckFile(file); });
+        // Keep the pending suffix and handle-based rename even when the suffix
+        // takes an otherwise accessible local member beyond MAX_PATH.
+        *created = PublishNewArtifactAt(native, bytes.data(), bytes.size(), [&](HANDLE file)
+        {
+            return privacy.CheckFile(file);
+        });
         // A concurrent publisher may win CREATE_NEW but cannot replace bytes.
         return acquire();
     }
