@@ -2,6 +2,7 @@
 
 #include "HiddenProcessPolicy.h"
 #include "ObservationSource.h"
+#include "ProcessCidObservation.h"
 #include "ProcessScanBudget.h"
 #include "ProcessResolveObservation.h"
 
@@ -105,6 +106,7 @@ struct ProcessInventoryReceipt
     uint64_t SnapshotEntries = 0;
     std::wstring SnapshotReason;
     std::optional<ProcessOwnerProjection> OwnerProjection;
+    std::optional<ProcessCidObservation> Cid;
 
     bool Complete() const
     {

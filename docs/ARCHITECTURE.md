@@ -3731,6 +3731,28 @@ after parsing and before publication. A stop withholds the entire set.
 The [inventory report](COMMAND_REFERENCE.md#process-inventory-queries)
 separates snapshot entries, distinct PIDs, duplicates and publication.
 
+### CID collection attempts
+
+The [CID collector](../user/UserModeHunter.cpp) records setup separately
+from its existing three-attempt loop. The [reader](../user/ProcessCidObservation.h)
+counts each synchronous request before forwarding it once. It keeps the
+requested length even when the scan refuses admission. The supplementary
+ledger remains authoritative for admitted calls, transport and copy status.
+Setup and attempt totals belong to the same inventory operation.
+
+Each attempt starts with empty process and thread sets. The two topology
+checks compare snapshots only after a successful observation. An unavailable
+check therefore cannot establish a change. A failed identity or entry
+recheck removes the provisional item and ends classification at that entry.
+The final check retains its own failure even when all visited entries were
+classified. A successful retry does not erase the failed attempts.
+
+Only the last attempt can supply discovery hints. Classification counts
+include the System process when present. The published PID set excludes
+it and is withheld on a scan stop. These [progress records](COMMAND_REFERENCE.md#process-inventory-queries)
+contain counts and outcomes without slot values, addresses or PIDs.
+They do not prove simultaneous membership or a process lifetime.
+
 ### Memory reads inside process inventories
 
 During the cross-view scan the CID collector receives the

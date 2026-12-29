@@ -24,6 +24,16 @@ match each budget to its inventory by operation ID. Reconcile query
 capacities, projected counts, supplementary reads and CID stops.
 An owner snapshot must consume zero supplementary device reads.
 
+Check the paired `--cid-json` views with the [CID checks](../tools/test-process-cid.py)
+in the same validation script. Test an unavailable check, a changed
+snapshot, a later success, a measured empty prefix and a stop after
+collection. These fixtures exercise reporting and publication. They
+do not simulate a complete kernel walk. On a live run, reconcile the
+reader totals with CID receipt rows and later refusals. Count native
+transports separately from rejected reads. Check the last attempt's
+process count against observed hints after excluding System. Keep
+incomplete inventories and expired runs in the results.
+
 For an authorized live run, first verify the local symbol worker in the
 same execution context as the controller. Use owned extra PIDs including
 one repeated live PID and a child whose handle remains open after exit.

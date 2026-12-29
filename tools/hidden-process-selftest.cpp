@@ -2,6 +2,7 @@
 #include "../user/HiddenProcessReads.h"
 #include "../user/HiddenProcessScheduler.h"
 #include "handle-owner-selftest.h"
+#include "cid-inventory-selftest.h"
 
 #include <iostream>
 #include <string>
@@ -164,6 +165,11 @@ int wmain(int argc, wchar_t** argv)
     {
         std::wcout << L"hidden-process policy controls passed: " << checks
             << L"; scheduler controls: " << schedulerChecks << L"\n";
+        return 0;
+    }
+    if (argc == 2 && std::wstring(argv[1]) == L"--cid-json")
+    {
+        cid_tests::WriteCases();
         return 0;
     }
     if (argc == 2 && std::wstring(argv[1]) == L"--owners-json")

@@ -1,4 +1,5 @@
 #include "UserModeHunter.h"
+#include "ProcessCidObservation.h"
 #include "ExecutableImage.h"
 #include "ProcessHandleObservation.h"
 #include "TimelineSelfTest.h"
@@ -8733,6 +8734,7 @@ namespace
 
     struct CidDirectEnumerationResult
     {
+        ProcessCidObservation Observation;
         bool Complete = false;
         bool Stable = false;
         CidTableSnapshot Snapshot = {};
@@ -10780,6 +10782,8 @@ namespace
             }
             *result = {};
 
+            auto& observation = result->Observation;
+            observation.Setup = ProcessCidSetup::TableLayout;
             CidTableLayout tableLayout = {};
             if (!ResolveCidTableLayout(
                     symbols,
@@ -10789,6 +10793,7 @@ namespace
                 break;
             }
 
+            observation.Setup = ProcessCidSetup::ProcessLayout;
             CidEprocessLayout processLayout = {};
             if (!ResolveCidEprocessLayout(
                     symbols,
@@ -10798,6 +10803,7 @@ namespace
                 break;
             }
 
+            observation.Setup = ProcessCidSetup::TypeLayout;
             CidDirectLayout directLayout = {};
             if (!ResolveCidDirectLayout(
                     symbols,
@@ -10806,6 +10812,7 @@ namespace
             {
                 break;
             }
+            observation.Setup = ProcessCidSetup::EntryGeometry;
             if (directLayout.ObjectPointerBits.Offset >
                     tableLayout.EntrySize ||
                 FieldStorageWidth(
@@ -10820,6 +10827,7 @@ namespace
                 break;
             }
 
+            observation.Setup = ProcessCidSetup::TypeMetadata;
             uint64_t headerCookie = 0;
             uint64_t processType = 0;
             uint64_t threadType = 0;
@@ -10850,11 +10858,10 @@ namespace
                 break;
             }
 
-            constexpr uint32_t kSnapshotAttempts = 3;
-            for (uint32_t attempt = 0;
-                 attempt < kSnapshotAttempts;
-                 ++attempt)
+            observation.Setup = ProcessCidSetup::Ready;
+            while (observation.Count < ProcessCidObservation::Limit)
             {
+                auto& attempt = observation.Begin();
                 result->Processes.clear();
                 result->Threads.clear();
                 result->NonEmptyEntryCount = 0;
@@ -10882,24 +10889,23 @@ namespace
                         &firstBits,
                         &result->Summary))
                 {
+                    attempt.Outcome = ProcessCidOutcome::SnapshotUnavailable;
                     ++result->ReadFailureCount;
                     continue;
                 }
 
                 CidTableSnapshot after = {};
-                if (!ReadCidTableSnapshot(
-                        device,
-                        tableLayout,
-                        before.AnchorAddress,
-                        highestKnownPid,
-                        &after,
-                        nullptr) ||
-                    !CidTableSnapshotsEqual(
-                        before,
-                        after))
+                if (!CheckProcessCidSnapshot(attempt, false, [&]()
                 {
-                    result->Summary =
-                        L"cid direct enumeration: allocation topology changed during entry-page capture; retrying";
+                    return ReadCidTableSnapshot(device, tableLayout, before.AnchorAddress, highestKnownPid, &after, nullptr);
+                }, [&]()
+                {
+                    return CidTableSnapshotsEqual(before, after);
+                }))
+                {
+                    result->Summary = attempt.Outcome == ProcessCidOutcome::SnapshotChanged ?
+                        L"cid direct enumeration: allocation topology changed during entry-page capture" :
+                        L"cid direct enumeration: topology check unavailable after entry-page capture";
                     continue;
                 }
 
@@ -10926,9 +10932,11 @@ namespace
                     };
                 if (!decoded)
                 {
+                    attempt.Outcome = ProcessCidOutcome::NoSlots;
                     ++result->ReadFailureCount;
                     result->Summary =
                         L"cid direct enumeration: pointer snapshot contains no allocatable CID slots";
+                    continue;
                 }
                 for (size_t slot = 1;
                      decoded && slot < firstBits.size();
@@ -10948,6 +10956,7 @@ namespace
                             4ull)
                     {
                         decoded = false;
+                        attempt.Outcome = ProcessCidOutcome::SlotOverflow;
                         ++result->
                             UnclassifiedEntryCount;
                         setDecodeFailure(
@@ -10972,6 +10981,7 @@ namespace
                             &objectBody))
                     {
                         decoded = false;
+                        attempt.Outcome = ProcessCidOutcome::PointerDecode;
                         ++result->
                             UnclassifiedEntryCount;
                         setDecodeFailure(
@@ -10991,6 +11001,7 @@ namespace
                             &objectType))
                     {
                         decoded = false;
+                        attempt.Outcome = ProcessCidOutcome::ObjectType;
                         ++result->
                             UnclassifiedEntryCount;
                         setDecodeFailure(
@@ -11039,16 +11050,25 @@ namespace
                     }
 
                     uint64_t currentPointerBits = 0;
-                    if (!objectCaptured ||
-                        !ReadCidEntryObjectPointerBits(
+                    const bool checked = objectCaptured &&
+                        ReadCidEntryObjectPointerBits(
                             device,
                             tableLayout,
                             directLayout,
                             after,
                             slot,
-                            &currentPointerBits) ||
-                        currentPointerBits != pointerBits)
+                            &currentPointerBits);
+                    if (!checked || currentPointerBits != pointerBits)
                     {
+                        if (!objectCaptured)
+                        {
+                            attempt.Outcome = objectType == CidDirectObjectType::Process ?
+                                ProcessCidOutcome::ProcessIdentity : ProcessCidOutcome::ThreadIdentity;
+                        }
+                        else
+                        {
+                            attempt.Outcome = checked ? ProcessCidOutcome::EntryChanged : ProcessCidOutcome::EntryCheckUnavailable;
+                        }
                         if (objectType ==
                             CidDirectObjectType::Process)
                         {
@@ -11073,37 +11093,43 @@ namespace
                     }
                 }
 
+                auto& counts = attempt.Counts.emplace();
+                counts.NonemptyVisited = result->NonEmptyEntryCount;
+                counts.Processes = result->Processes.size();
+                counts.Threads = result->Threads.size();
+                counts.Unclassified = result->UnclassifiedEntryCount;
+                counts.SystemSeen = result->Processes.find(4) != result->Processes.end();
                 CidTableSnapshot verifiedAfter = {};
-                if (decoded &&
-                    (!ReadCidTableSnapshot(
-                         device,
-                         tableLayout,
-                         after.AnchorAddress,
-                         highestKnownPid,
-                         &verifiedAfter,
-                         nullptr) ||
-                     !CidTableSnapshotsEqual(
-                         after,
-                         verifiedAfter)))
+                if (decoded && !CheckProcessCidSnapshot(attempt, true, [&]()
                 {
-                    decoded = false;
+                    return ReadCidTableSnapshot(device, tableLayout, after.AnchorAddress, highestKnownPid, &verifiedAfter, nullptr);
+                }, [&]()
+                {
+                    return CidTableSnapshotsEqual(after, verifiedAfter);
+                }))
+                {
                     ++result->ReadFailureCount;
-                    result->Summary =
-                        L"cid direct enumeration: allocation topology changed while object bodies were being decoded; retrying";
+                    result->Summary = attempt.Outcome == ProcessCidOutcome::FinalChanged ?
+                        L"cid direct enumeration: allocation topology changed during identity checks" :
+                        L"cid direct enumeration: final topology check unavailable";
+                    continue;
                 }
 
                 if (!decoded ||
                     result->UnclassifiedEntryCount != 0 ||
                     result->Processes.empty() ||
                     result->Threads.empty() ||
-                    result->Processes.find(4) ==
-                        result->Processes.end() ||
+                    !counts.SystemSeen ||
                     result->Processes.size() +
                             result->Threads.size() !=
                         result->NonEmptyEntryCount)
                 {
+                    if (decoded)
+                    {
+                        attempt.Outcome = ProcessCidOutcome::MembershipIncomplete;
+                    }
                     result->Summary =
-                        L"cid direct enumeration: one or more stable non-empty entries could not be typed and identity-validated; retrying" +
+                        L"cid direct enumeration: incomplete type or identity validation" +
                         (decodeFailure.empty()
                              ? L""
                              : L"; first_failure=" +
@@ -11112,6 +11138,7 @@ namespace
                 }
 
                 result->Snapshot = verifiedAfter;
+                attempt.Outcome = ProcessCidOutcome::Complete;
                 result->Stable = true;
                 result->Complete = true;
                 result->Summary =
@@ -24627,9 +24654,14 @@ bool EnumerateCidProcessIds(
     SymbolEngine& symbols,
     std::vector<uint32_t>* processIds,
     std::wstring* warning,
-    bool* complete)
+    bool* complete,
+    ProcessCidObservation* observation)
 {
     bool ok = false;
+    if (observation)
+    {
+        *observation = {};
+    }
 
     do
     {
@@ -24672,13 +24704,18 @@ bool EnumerateCidProcessIds(
         }
 
         CidDirectEnumerationResult direct = {};
+        ProcessCidReader reader(device, direct.Observation);
         const bool walkComplete = ApplyCidTableDirectObjectView(
-            device,
+            reader,
             symbols,
             static_cast<uint32_t>(dtbField.Offset),
             userDtbOffset,
             4,
             &direct);
+        if (observation)
+        {
+            *observation = direct.Observation;
+        }
         if (warning != nullptr && !direct.Summary.empty())
         {
             *warning = direct.Summary;

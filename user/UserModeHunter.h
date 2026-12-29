@@ -370,12 +370,14 @@ bool HuntProcessLifecycleSelfTest();
 bool HuntInjectedModuleSelfTest();
 bool HuntInProcessHookSelfTest();
 bool HuntCidTableAnchorSelfTest();
+struct ProcessCidObservation;
 bool EnumerateCidProcessIds(
     ProcessInventoryMemory device,
     SymbolEngine& symbols,
     std::vector<uint32_t>* processIds,
     std::wstring* warning,
-    bool* complete);
+    bool* complete,
+    ProcessCidObservation* observation = nullptr);
 bool HuntDiskPeBoundsSelfTest();
 bool HuntBaseRelocationMaskSelfTest();
 bool HuntDynamicRelocationMaskSelfTest();

@@ -485,7 +485,8 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         {
             reader.Enter(ProcessReadPhase::Cid);
             bool complete = false;
-            const bool ok = EnumerateCidProcessIds(reader, symbols_, &cidPids, &warning, &complete);
+            auto& observation = reads->Inventories.back().Cid.emplace();
+            const bool ok = EnumerateCidProcessIds(reader, symbols_, &cidPids, &warning, &complete, &observation);
             return SupplementResult{ok, complete, cidPids.size()};
         });
         if (!reads->Inventories.back().Stopped.empty())

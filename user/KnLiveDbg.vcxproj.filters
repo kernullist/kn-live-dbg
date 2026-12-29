@@ -618,6 +618,9 @@
     <ClInclude Include="ProcessInventoryMemory.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ProcessCidObservation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="ImagePermissionObservations.h">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -43,6 +43,11 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "process discovery controls failed: $LASTEXITCODE"
 }
+& python -I -B (Join-Path $PSScriptRoot 'test-process-cid.py') --exe $exe
+if ($LASTEXITCODE -ne 0)
+{
+    throw "CID inventory controls failed: $LASTEXITCODE"
+}
 & python -I -B (Join-Path $PSScriptRoot 'test-candidate-gaps.py') --exe $exe
 if ($LASTEXITCODE -ne 0)
 {

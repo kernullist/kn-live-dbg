@@ -38003,3 +38003,80 @@ and 614 product journal checks, and 244 checks across four owned DLL
 cases. No owned child remained. No driver was loaded for this change.
 These tests do not establish header recovery, hardware LA57 or large
 page behavior, cross-build crash file support or collector authenticity.
+
+## CID collection attempts on 2026-12-29
+
+The [collector](ARCHITECTURE.md#cid-collection-attempts) retains the
+reason for each retry. Previously an unavailable topology check could
+be reported as a change, and a later generic failure could replace the
+final check result. The original three attempts, admission limits,
+sources and driver remain unchanged.
+
+### Controlled checks without the driver
+
+The [fixture](../tools/cid-inventory-selftest.h) used a synchronous fake
+reader and the production snapshot comparison, publication and JSON
+paths. It supplied artificial outcomes and counts for entry classification.
+It checked that a failed read never called the comparison and that one
+forwarded request produced one underlying call. Review added two cases
+in which an earlier partial attempt had hints and the last attempt
+never reached classification. Both retained the earlier counts and
+published zero hints. A source change after successful collection also
+withheld the result.
+
+`tools/validate-hidden-process.ps1` passed 455 policy checks, 1,548
+scheduler checks, 17 handle-owner cases and the discovery controls.
+The [independent CID reader](../tools/test-process-cid.py) compared
+19 pairs of summaries and details, checked unknown enum handling and
+rejected 1,110 field changes. The public-content suite passed
+184 tests including private report fragments in three encodings.
+
+The restricted build failed with C1902. The same sources built on the
+host with MSVC 14.44 and SDK 26100.6584. C4244, C4456 and C4457 warnings
+remain. The x64 Release controller `9888949ADF4A1A2C` passed
+`--self-test all` including 581 console, 114 timeline, 127 image-read
+and 3,116 command checks. A private cross-process COW sample was
+observed. Twelve record-event trials passed 27,146 replay checks and
+eight image controls passed.
+
+### Real device observations
+
+On Windows 11 x64 build 28000.3782 the local kernel, PDB, runtime files
+and [layout worker](#detached-parser-startup-on-2026-12-29) matched
+before collection. Two private executables linked the same product
+objects. Each repetition started with a deliberately aged input
+(10,001 ms, zero calls), then three normal scans. Only the latter
+are counted below. Extra hints were limited to reserved inputs, the
+controller and its exited child with a retained handle. The second
+executable also created and joined one short-lived thread at a time
+in its own process. Its two runs completed 84 and 133 cycles.
+
+| Start UTC | Harness SHA-256 prefix | Scans | Complete | Partial without stop | Call limit | Reader requests | Native transports | Scan time range in ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 11:17:28 | `2557AB67B8D23596` | 3 | 3 | 0 | 0 | 169,991 | 169,991 | 188–1,328 |
+| 11:18:42 | `FF90AB07612B0277` | 6 | 0 | 3 | 3 | 774,578 | 774,575 | 438–3,141 |
+
+All three baseline inventories completed on their first attempt.
+During thread turnover 11 attempts ended at thread identity validation
+without a failed reader call. Four ended at object type validation
+with one failed call each. The last attempts of three scans exhausted
+the 131,071-call supplement at thread identity twice and object type
+once. These three denials account for 17 requested bytes beyond the
+charged 9,545,737 bytes across both groups. All 944,566 admitted calls
+had transport and copy-attempt records. Of 944,569 reader requests,
+944,562 returned accepted bytes. Owner projection consumed zero
+supplementary reads. Attempt totals agreed with separate per-operation
+receipt, refusal and admission counts.
+
+The three partial lists published 770 hints in total. The three stopped
+lists withheld all 646 observed hints. All 111 selected candidates were
+attempted across the nine scans, yet only three scans reported complete
+coverage. Counts are per scan. They cannot identify which thread changed
+or prove why validation failed. No live final topology failure was seen.
+
+Both temporary services used the same [test-signed ABI 17 driver](#native-connection-tests-on-2026-12-29)
+`6AEDAE1BB6F25D60` with VBS and memory integrity active. The local WDK
+signer matched. Windows reported an untrusted root. Each service
+started, stopped and was deleted. Registry and service checks found
+no remaining registration or running harness. Production signing,
+other Windows builds and a deployment revisit bound remain open.

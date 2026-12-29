@@ -10044,6 +10044,21 @@ calls are outside this table. Check [memory reads](#process-inventory-memory-rea
 for the related transfers. An unstarted collector can
 have a null `collector_succeeded`. Check `stopped` and `reason`.
 
+* A started CID collector can include `cid_attempts` in both report
+  views. Older reports and skipped collectors can lack it. In
+  `kn.process_cid_attempts.v1`, `setup` gives the stage that failed or
+  `ready`. Add `setup_reads` to each attempt's `reads` to obtain
+  `total_reads`. These count reader requests, requested bytes and
+  false returns, including refusals. For device costs use the
+  [supplementary ledger](#process-inventory-memory-reads).
+  Each `sequence` starts at one within the row. A null `classification`
+  means the collector never began classifying that snapshot. For a
+  measured prefix, `nonempty_visited` is the sum of `processes`,
+  `threads` and `unclassified`. Subtract one from the last process count
+  when `system_seen` is true to obtain `observed`. An unavailable
+  recheck leaves stability unknown. A changed snapshot requires two
+  observations. Check `complete` and `published` even when the final
+  attempt succeeded. See [CID collection attempts](ARCHITECTURE.md#cid-collection-attempts).
 * A handle-owner row with `scope=handle_snapshot` retains module and
   procedure resolution and every native query even in the summary.
   Check `snapshot_parsed`, `snapshot_entries` and `snapshot_reason`

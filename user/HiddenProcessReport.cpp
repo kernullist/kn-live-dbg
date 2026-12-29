@@ -317,6 +317,99 @@ std::wstring BuildProcessBudgetJson(const HiddenProcessReadLog& log)
     return json.str();
 }
 
+namespace
+{
+    const wchar_t* CidName(ProcessCidSetup value)
+    {
+        static constexpr const wchar_t* names[] =
+        {
+            L"directory_layout",
+            L"table_layout",
+            L"process_layout",
+            L"type_layout",
+            L"entry_geometry",
+            L"type_metadata",
+            L"ready"
+        };
+        static_assert(std::size(names) == 1 + static_cast<size_t>(ProcessCidSetup::Ready));
+        const size_t index = static_cast<size_t>(value);
+        return index < std::size(names) ? names[index] : L"unknown";
+    }
+
+    const wchar_t* CidName(ProcessCidOutcome value)
+    {
+        static constexpr const wchar_t* names[] =
+        {
+            L"anchor_unavailable",
+            L"snapshot_unavailable",
+            L"snapshot_check_unavailable",
+            L"snapshot_changed",
+            L"no_slots",
+            L"slot_overflow",
+            L"pointer_decode",
+            L"object_type",
+            L"process_identity",
+            L"thread_identity",
+            L"entry_check_unavailable",
+            L"entry_changed",
+            L"final_check_unavailable",
+            L"final_changed",
+            L"membership_incomplete",
+            L"complete"
+        };
+        static_assert(std::size(names) == 1 + static_cast<size_t>(ProcessCidOutcome::Complete));
+        const size_t index = static_cast<size_t>(value);
+        return index < std::size(names) ? names[index] : L"unknown";
+    }
+
+    void WriteCidReads(std::wostringstream& json, const ProcessCidReads& reads)
+    {
+        json << L"{\"requests\":" << reads.Requests << L",\"requested_bytes\":" << reads.RequestedBytes
+            << L",\"failed\":" << reads.Failed << L"}";
+    }
+
+    void WriteCidAttempts(std::wostringstream& json, const ProcessCidObservation& observation)
+    {
+        auto totals = observation.SetupReads;
+        json << L"{\"schema\":\"kn.process_cid_attempts.v1\",\"scope\":\"collector_reader\""
+            << L",\"setup\":" << mcpjson::Quote(CidName(observation.Setup))
+            << L",\"setup_reads\":";
+        WriteCidReads(json, totals);
+        json << L",\"maximum_attempts\":" << observation.Limit << L",\"attempts\":[";
+        for (size_t i = 0; i < observation.Count; ++i)
+        {
+            if (i)
+            {
+                json << L",";
+            }
+            const auto& attempt = observation.Attempts.at(i);
+            totals.Requests += attempt.Reads.Requests;
+            totals.RequestedBytes += attempt.Reads.RequestedBytes;
+            totals.Failed += attempt.Reads.Failed;
+            json << L"{\"sequence\":" << i + 1 << L",\"outcome\":" << mcpjson::Quote(CidName(attempt.Outcome))
+                << L",\"reads\":";
+            WriteCidReads(json, attempt.Reads);
+            json << L",\"classification\":";
+            if (attempt.Counts)
+            {
+                const auto& counts = *attempt.Counts;
+                json << L"{\"nonempty_visited\":" << counts.NonemptyVisited
+                    << L",\"processes\":" << counts.Processes << L",\"threads\":" << counts.Threads
+                    << L",\"unclassified\":" << counts.Unclassified
+                    << L",\"system_seen\":" << (counts.SystemSeen ? L"true" : L"false") << L"}";
+            }
+            else
+            {
+                json << L"null";
+            }
+            json << L"}";
+        }
+        json << L"],\"total_reads\":";
+        WriteCidReads(json, totals);
+        json << L"}";
+    }
+}
+
 std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bool details)
 {
     static constexpr const wchar_t* sources[] = {L"system_process_information", L"toolhelp", L"handle_owners", L"cid"};
@@ -377,6 +470,11 @@ std::wstring BuildHiddenProcessInventoryJson(const HiddenProcessReadLog& log, bo
                     << L",\"duplicates\":" << Measured(owners.Finished, owners.Duplicates)
                     << L",\"finished\":" << flag(owners.Finished) << L"}";
             }
+        }
+        if (row.Cid)
+        {
+            json << L",\"cid_attempts\":";
+            WriteCidAttempts(json, *row.Cid);
         }
         json << L",\"calls\":";
         // SPI and handle retries can precede a successful query. They fit

@@ -1638,6 +1638,22 @@ class PublicContentTests(unittest.TestCase):
                            json.dumps([dict(all_user=False, any_nx=True), dict(translated_bytes=1, reply_valid=True)])):
                 self.assertEqual(AUDIT.inspect("notes.txt", public.encode(encoding)), [])
 
+    def test_private_process_inventory(self):
+        counts = dict(nonempty_visited=7, processes=2, threads=4, unclassified=1, system_seen=True)
+        attempt = dict(sequence=1, outcome="object_type", reads={}, classification=counts)
+        receipt = dict(schema="kn.process_cid_attempts.v1", maximum_attempts=3, setup_reads={}, attempts=[attempt])
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            for obj in (counts, attempt, dict(attempt, classification=None), receipt, dict(cid_attempts=receipt),
+                        dict(setup_reads={}, maximum_attempts=3), dict(owner_projection={}),
+                        dict(eligible_by_mask=[], reserved_by_mask=[]), dict(schema="kn.process_discovery.v1")):
+                sample = json.dumps(obj, indent=2)
+                for fragment in (sample, "log " + sample[:-1], json.dumps([obj])):
+                    rules = {f["rule"] for f in AUDIT.inspect("copy.txt", fragment.encode(encoding))}
+                    self.assertIn("private-evidence-bundle", rules)
+            for note in (receipt["schema"], json.dumps(dict(classification=None, sequence=1)),
+                         json.dumps([dict(nonempty_visited=2), dict(system_seen=True, unclassified=1)])):
+                self.assertFalse(AUDIT.inspect("note.txt", note.encode(encoding)))
+
     def test_private_arrival_counts(self):
         counts = dict(scope="candidate_arrivals", entered=4, reserved=4, paired=3, single_cost=False)
         report = dict(arrival_reservation=counts)
@@ -1789,7 +1805,7 @@ class PublicContentTests(unittest.TestCase):
                     "kn.image_content_handoff.v1",
                     "kn.preparation_delivery.v1", "kn.preparation_worker_signals.v1", "kn.preparation_dispatch.v1",
                     "kn.analysis_idle.v1", "kn.analysis_idle_test.v1", "kn.analysis_idle_report.v1", "kn.publication_picker_test.v1", "kn.publication_writer_test.v1", "kn.layout_collection_scheduling.v1", "kn.layout_verification_scheduling.v1", "kn.layout_scheduler_test.v1", "kn.layout_scheduling_fixture.v1", "kn.image_reference_preparation.v1", "kn.image_preparation_test.v1", "kn.image_preparation_core.v1",
-                       "kn.evidence_graph.v1", "kn-live-dbg.hidden-process.v1", "kn.process_reads.v1", "kn.process_inventory_reads.v1", "kn.process_supplement_reads.v1", "kn.process_scan_budget.v1", "kn.execution_evidence.v1", "kn.irp_observation.v1",
+                       "kn.evidence_graph.v1", "kn-live-dbg.hidden-process.v1", "kn.process_reads.v1", "kn.process_inventory_reads.v1", "kn.process_cid_attempts.v1", "kn.process_discovery.v1", "kn.process_supplement_reads.v1", "kn.process_scan_budget.v1", "kn.execution_evidence.v1", "kn.irp_observation.v1",
                        "kn.execution_trace.v1", "kn.execution_trace_query.v1", "kn.mcp_operation.v1",
                        "kn.benchmark_corpus.v1", "kn.benchmark_results.v1", "kn.benchmark_report.v1",
                        "kn.owned_module_benchmark.v1", "kn.owned_module_truth.v1", "kn.owned_module_evaluation.v1"):

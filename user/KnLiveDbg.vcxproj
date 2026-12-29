@@ -422,6 +422,7 @@
     <ClInclude Include="HiddenProcessReport.h" />
     <ClInclude Include="ProcessHandleQuery.h" />
     <ClInclude Include="ProcessInventoryMemory.h" />
+    <ClInclude Include="ProcessCidObservation.h" />
     <ClInclude Include="ImagePermissionObservations.h" />
     <ClInclude Include="NativeTranslationObservation.h" />
     <ClInclude Include="ProcessResolveObservation.h" />
