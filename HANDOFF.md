@@ -1,5 +1,16 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 P02·VS1 덤프 이미지 비교 원본
+
+**덤프 세션 변경은 `864b7634`까지 원격 `main`과 일치했다.** [`verify-image /receipts`](docs/COMMAND_REFERENCE.md#dump-image-receipts)는 v2 레시피에 가상 읽기 원본을 보존하고, 별도 비공개 출력에 초기화·변환·물리 읽기·파일 확인을 기록한다. 기본 명령의 v1 레시피는 유지한다. [검증 기록](docs/VALIDATION.md#dump-image-capture-receipts-on-2026-12-29)에서 합성 덤프 60건의 가상 366회·물리 3,782회, Windows 파일 잠금 30건, 변조 거부 162건을 확인했다. 실제 자식 5개와 자체 DLL 4건은 별도 Win32 회귀 시험이다. 이 단계에서 장치를 사용하지 않았다.
+
+### 재개 순서
+
+1. [수집 보고서](user/DumpImageCapture.cpp)를 보존한 경우 전체 파일 SHA-256, 원래 레시피와 비교 판정, 초기화·주소 폭·각 변환·물리 읽기·파일 상태를 함께 검증하는 오프라인 재생을 연결한다. 원본 덤프·외부 대상 재조회 없이 검증할 수 있는 범위를 명시한다. 기존 `replay-image`는 보고서 없이도 작동해야 한다.
+2. P01·P16의 CID 부분 수집 원인과 고부하 재방문 기한, P07의 시계·세대, P14 실행 범위를 확인한다. 실제 장애 덤프, 물리 LA57·큰 페이지·물리 복사 오류, WOW64, 운영 서명, ASan, 전체 Gate 0~4는 미완료다.
+
+---
+
 ## 2026-12-29 · Gate 0 P02 덤프 물리 읽기와 중단 전파
 
 **핸들 소유 PID 변경은 `005be7c7`까지 원격 `main`과 일치했다.** [덤프 읽기 세션](docs/ARCHITECTURE.md#physical-reads-across-dump-ranges)은 여러 가상 범위의 물리 읽기 한도를 공유한다. [검증 기록](docs/VALIDATION.md#physical-reads-across-dump-ranges-on-2026-12-29)에서 수정 전 실패한 모의 중단 7건과 실제 Windows 파일 잠금 27건을 구분했다. 합성 덤프에서 C++ 246건, 별도 판독 41개 사례·변조 2,092건, 기존 이미지 CLI 361건이 통과했다. 이번 단계는 실제 장애 덤프와 장치 시험을 포함하지 않는다.

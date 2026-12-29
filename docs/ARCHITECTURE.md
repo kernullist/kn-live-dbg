@@ -14766,6 +14766,43 @@ separate coverage; excluded bytes cannot produce a fully verified result.
 Every retained byte span must belong to the declared address width, source and
 consistency model, including bytes inside a partially available read.
 
+<a id="dump-image-capture-receipts"></a>
+
+**Dump image capture receipts**
+
+With [`/receipts`](COMMAND_REFERENCE.md#dump-image-receipts), the comparison
+uses a single [dump session](#physical-reads-across-dump-ranges). The case
+stores the virtual operation in `kn.image_recipe.v2` under the same claim
+publication root. The private `kn.dump_image_capture.v1` stream adds the
+opening decision, the shared physical operation and a group per virtual
+attempt. Preserve the stream separately. The reference and recipe digests
+bind the reported comparison to the case. The case alone cannot recover
+the physical evidence or authenticate the report.
+
+* The virtual recorder covers qualification, comparison, confirmation and
+  identity reads. Its budget is 128 KiB and 64 requests. Each request can
+  span two 4 KiB pages. At five levels each part needs up to five entry
+  reads, five rechecks and one payload. This gives the physical operation
+  141,312 requested bytes and 1,408 calls and receipts. Each operation has
+  a 65,536-span limit and its own five-second deadline. Opening reads have
+  their own ledger. The format's 52-bit ceiling does not measure MAXPHYADDR.
+* Groups use receipt sequence numbers. Matching on address would merge
+  independent reads of the same header or changed byte. A group without a
+  delegated range has null links. An incomplete walk has no payload. A
+  successful walk can still have a failed or uncaptured payload. A missing
+  operation is null. A started operation with no attempts reports zero.
+* Before publishing, the collector checks both ledgers, counts the entry,
+  recheck and payload links in order, accounts for file checks and
+  revalidates the open dump. Incomplete recording, lost identity or a
+  deadline overrun withholds the root. A recorded cancellation can produce
+  a replayable interrupted case. Earlier failure can leave a private
+  reference blob without a publication. The comparison performs no
+  additional read to reconstruct a receipt.
+
+The [independent fixture reader](VALIDATION.md#dump-image-capture-receipts-on-2026-12-29)
+checks the report against the original file bytes and expected file errors.
+Ordinary `replay-image` verifies the retained virtual recipe and claims.
+
 `--verify-process-image` adds a handle-based live transaction, now written as
 `kn.image_recipe.v3`. It uses a duplicated handle bound to the requested PID and
 creation FILETIME, explicit residency consent and one shared operation budget.

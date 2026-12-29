@@ -54,6 +54,10 @@ struct ImageRecipeCaptureOptions
     image_loader::Window* LoaderWindow = nullptr;
     std::wstring* PublishedRecipeSha256 = nullptr;
     std::function<void(const ReferenceArtifact&, const std::wstring&)> ObservePublishedReference;
+    // Preserve failed operations for diagnostics. A supplemental recorder
+    // may withhold publication if the captured reads cannot be accounted for.
+    std::shared_ptr<const ObservationReadOperation>* RetainedOperation = nullptr;
+    std::function<bool(const ObservationReadSet&)> ConfirmReadSet;
 };
 
 struct ImageRecipeReplay

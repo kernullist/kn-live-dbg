@@ -480,6 +480,30 @@ int wmain(int argc, wchar_t** argv)
         "v2 round trip preserves raw transport and backend metadata");
     Check(ReplayImageRecipe(observedCase.wstring(), false, &error).Status == L"replayed" &&
         ReplayImageRecipe(observedCase.wstring(), true, &error).Status == L"reanalyzed", "v2 original replay and current reanalysis");
+    {
+        Source held;
+        Fixture(&held);
+        auto options = observedOptions;
+        std::shared_ptr<const ObservationReadOperation> operation;
+        std::wstring digest = L"stale";
+        options.RetainedOperation = &operation;
+        options.PublishedRecipeSha256 = &digest;
+        const auto withheld = root / L"withheld";
+        bool confirmed = false;
+        options.ConfirmReadSet = [&](const ObservationReadSet& reads)
+        {
+            confirmed = operation && !reads.Reads.empty() && reads.OperationId == operation->Snapshot().OperationId;
+            return false;
+        };
+        ImageVerificationRecipe output;
+        Check(!CaptureObservedImageRecipe(image.wstring(), held, Source::Base, 0x2000, 4096,
+            withheld.wstring(), options, &output, &error) && confirmed && digest.empty() &&
+            !std::filesystem::exists(withheld / L"recipe.knverify") && operation && operation->Snapshot().TotalAttempts > 0,
+            "failed supplemental confirmation withholds the root and retains the attempted reads");
+        Check(!CaptureObservedImageRecipe(image.wstring(), held, 0, 0x2000, 4096,
+            withheld.wstring(), options, &output, &error) && !operation && digest.empty(),
+            "early rejection clears the previous operation and digest");
+    }
     const auto invalidObserved = [&](const auto& mutate, const char* reason)
     {
         auto invalidRecipe = observedRecipe;

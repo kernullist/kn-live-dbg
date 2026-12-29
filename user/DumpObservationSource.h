@@ -143,6 +143,7 @@ public:
     const ObservationSourceCapabilities& Capabilities() const;
     DumpRangeObservation Read(const ObservationReadRequest& request);
     ObservationReadSet Snapshot() const;
+    std::optional<bool> RevalidateFileIdentity(uint32_t& status) const;
 
 private:
     const std::unique_ptr<DumpObservationSource> Source;

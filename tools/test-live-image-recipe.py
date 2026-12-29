@@ -112,9 +112,12 @@ def signal_capture(event, program, command):
             raise RuntimeError("could not enumerate the isolated console")
         return set(ids[:count])
 
-    if event not in (0, 1) or len(command) != 9 or command[0] != "--verify-process-image":
+    live = len(command) == 9 and command[0] == "--verify-process-image"
+    dump = (len(command) == 10 and command[:3] == ["--offline", "!kmon", "verify-image"]
+            and command[9] == "/receipts")
+    if event not in (0, 1) or not (live or dump):
         raise ValueError("invalid capture control trial")
-    case = Path(command[7])
+    case = Path(command[7 if live else 8])
     if case.exists() or members() != {os.getpid()}:
         raise RuntimeError("control trial requires a new case and its own console")
     # Ctrl+C ignore is an inheritable attribute, independent of the handler list.
@@ -518,7 +521,7 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--child":
         child(sys.argv[2], sys.argv[3])
-    elif len(sys.argv) == 13 and sys.argv[1] == "--signal-capture":
+    elif len(sys.argv) in (13, 14) and sys.argv[1] == "--signal-capture":
         signal_capture(int(sys.argv[2]), sys.argv[3], sys.argv[4:])
     else:
         main()

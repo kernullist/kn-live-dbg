@@ -229,6 +229,9 @@
     <ClCompile Include="DumpAnalyzer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="DumpImageCapture.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="DmaPostureScanner.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -853,6 +856,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="DumpAnalyzer.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="DumpImageCapture.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="DmaPostureScanner.h">

@@ -1252,7 +1252,9 @@ rejects named dump reads and sends its decision to a pipe or console. For a disk
 sink it returns the policy or syntax exit code without writing. Both receipt
 formats are private evidence.
 
-`KnLiveDbg.exe --offline !kmon verify-image <reference> <dump> <hex-base> <hex-rva> <length> <new-directory> /json`
+<a id="dump-image-receipts"></a>
+
+`KnLiveDbg.exe --offline !kmon verify-image <reference> <dump> <hex-base> <hex-rva> <length> <new-directory> [/receipts] [/json]`
 captures one 1..4,096-byte executable comparison and its exact reference into a
 new case directory using its parent's access controls. The dump must meet
 `dump-read` requirements. Supply a trusted local AMD64 reference. Parsing
@@ -1262,6 +1264,23 @@ The result's ownership and coverage determine the byte-comparison outcome;
 `status=recorded` means the case was published, including when reads are partial.
 New cases atomically retain the recipe and its original claim evaluation in
 `kn.image_claim_publication.v1`; `original_claim_recorded=true` confirms publication.
+
+The default returns `kn.image_capture.v1` and retains a v1 recipe.
+`/receipts` returns a private [`kn.dump_image_capture.v1`](ARCHITECTURE.md#dump-image-capture-receipts)
+report and retains the original virtual read set in a v2 recipe. Save
+stdout to a separate private file if you need the page walks, physical
+read set and file outcomes. Keep the entire output including the final
+newline when computing its SHA-256. `recipe_sha256` identifies the
+contained recipe. Neither digest authenticates a collector.
+
+For direct offline invocation, exit 0 indicates publication without
+interruption. Check `result` for byte coverage. Exit 1 covers failed
+acquisition and `status=interrupted`. An interrupted case can be replayed
+when `original_claim_recorded` is true. Exit 2 covers syntax and an unsafe
+sink. Exit 3 can indicate failed report delivery after publication. Inspect
+the case before retrying in a new directory. Disk aliases of the reference,
+dump or case members are rejected. Never redirect over an input. The
+calling shell can truncate it before the command starts.
 
 `KnLiveDbg.exe --verify-process-image <pid> <creation-filetime> <reference> <hex-base> <hex-rva> <length> <new-directory> --allow-residency [--trace-loader]`
 captures the same direct comparison from a live process into a v3 case. PID,

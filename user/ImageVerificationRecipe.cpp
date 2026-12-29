@@ -391,6 +391,10 @@ static bool CaptureImageRecipeImpl(const std::wstring& image, IObservationSource
     std::wstring* error, const std::atomic<bool>* cancellation, const ImageRecipeCaptureOptions* options)
 {
     if (options && options->PublishedRecipeSha256) { options->PublishedRecipeSha256->clear(); }
+    if (options && options->RetainedOperation)
+    {
+        options->RetainedOperation->reset();
+    }
     if (error != nullptr)
     {
         *error = L"image capture requires a bounded source, an exact reference and a new local directory";
@@ -470,6 +474,10 @@ static bool CaptureImageRecipeImpl(const std::wstring& image, IObservationSource
         const auto id = L"image:" + std::to_wstring(GetCurrentProcessId()) + L":" +
             std::to_wstring(p.CapturedFileTime) + L":" + std::to_wstring(++sequence);
         operation = std::make_shared<ObservationReadOperation>(id, options->TargetId, options->AddressSpaceId, options->Budget);
+        if (options->RetainedOperation)
+        {
+            *options->RetainedOperation = operation;
+        }
         recorded = std::make_unique<RecordingObservationSource>(source, operation);
     }
     uint64_t remaining = ImageRecipeReadBudget;
@@ -536,6 +544,14 @@ static bool CaptureImageRecipeImpl(const std::wstring& image, IObservationSource
         // A signal arriving after the final observation did not interrupt acquisition.
         if (ObservedCancellation(p)) { operation->Cancel(); }
         p.ReadSet = operation->Snapshot();
+        if (options->ConfirmReadSet && !options->ConfirmReadSet(p.ReadSet))
+        {
+            if (error)
+            {
+                *error = L"image source could not confirm the recorded read set";
+            }
+            return false;
+        }
     }
     p.RecordedResult = ResultWithMappings(p, &comparison, &qualified);
     if (exhausted || sourceChanged || !retained.Unchanged() || !original.Unchanged())

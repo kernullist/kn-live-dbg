@@ -145,5 +145,10 @@ if ($Product)
     {
         throw "Image capture and replay CLI controls failed: $LASTEXITCODE"
     }
+    & python -B (Join-Path $PSScriptRoot 'test-dump-image-receipts.py') --exe $controller --fixtures $output
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "Dump image observation controls failed: $LASTEXITCODE"
+    }
 }
 Write-Output "[image.recipe.validation] fixtures=$output"

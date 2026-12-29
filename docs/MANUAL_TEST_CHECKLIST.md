@@ -614,6 +614,15 @@ just outside the four-byte field remains comparable. No noncanonical
 base may produce a case. The product option does not start a live target.
 See the [observed scopes](VALIDATION.md#reader-and-decoder-widths-on-2026-12-29).
 
+The same product run exercises [dump image receipts](COMMAND_REFERENCE.md#dump-image-receipts).
+Require every virtual attempt to match the case and each physical attempt
+to have one entry or payload owner. Check confirmed changes, absent and
+uncaptured pages, actual file locks and partial cross-page comparisons.
+Remove the fixture copies before ordinary claim replay. Reject changed
+widths, counts, offsets, bytes and source IDs. Check both isolated console
+events and a failed stdout write with a replayable case. These controls
+use constructed dumps. Record real crash files and hardware separately.
+
 For live image receipts, use the resulting fixture directory and run
 `python tools/test-live-image-recipe.py --exe x64/Release/KnLiveDbg.exe --fixtures
 <image-recipe-run-directory>`. Require canonical v3 recipes, exact original-policy

@@ -37875,3 +37875,58 @@ token separately passed 231 checks with no symlink skip.
 The session is available to multi-range callers. This check did not
 connect the image comparator to that session. Real crash files, hardware
 LA57, mapping lifetime and production deployment remain unqualified.
+
+## Dump image capture receipts on 2026-12-29
+
+On this Windows x64 PC the Release controller with SHA-256 prefix
+`9365941BE8317CBF` ran [`verify-image /receipts`](COMMAND_REFERENCE.md#dump-image-receipts).
+The dumps, AMD64 references and page tables were constructed locally.
+The command opened real Windows files. No device or external target was
+used for these comparisons.
+
+**Acquisition and independent checks.** The product path in
+`tools/validate-image-recipe.ps1` ran
+[the independent reader](../tools/test-dump-image-receipts.py). Two PE
+relocation forms, four-level addresses and five-level lower and upper
+addresses gave six combinations. Each had ten controls.
+
+* The 60 cases retained 366 virtual and 3,782 physical attempts. The
+  reader derived file positions and entries from the fixture and checked
+  the virtual spans and published recipe. All 60 ordinary replays matched
+  the original result and claim after removing the input copies.
+* Six one-byte changes at RVA `0x2001` required an extra confirmation.
+  Six partial reads at `0x1ffc` kept the first four bytes and recorded
+  the second failed span. All eight requested comparison bytes stayed
+  unverified. A nonpresent entry prevented a payload read. A present
+  mapping to an absent frame recorded an uncaptured payload.
+* Thirty exclusive file-range locks exercised first and last table
+  entries, payloads, cross-page reads and identity data. The reader
+  checked error 33 where the file read overlapped the lock. Seven more
+  failed acquisitions distinguished a missing operation from zero reads.
+  Four invalid flag lists, twelve hard-link redirects and two output
+  handles exercised syntax and delivery. A read-only output returned
+  exit 3 with the case still replayable.
+* Review added explicit checks of the requested coordinates and both
+  address widths. The reader rejected 162 field changes. Two C++ controls
+  checked withheld publication and stale operation removal. Both isolated
+  console events gave exit 1, one cancelled virtual attempt, zero source
+  calls, zero physical attempts and replayable unverified results. These
+  events arrived before delegation. Mid-read cancellation remains covered
+  by the preceding callback tests.
+
+**Regression results.** The image suite passed 123 recipe, 148 mapping,
+34 claim, 653 mapping replay, 59 publication, 448 authorized-change and
+361 existing product checks. Both publication formats passed six
+interruption trials each. The dump suite passed 246 C++ checks, 227 CLI
+checks with one symlink skip and 231 CLI checks with an elevated token
+and no skip. The physical reader repeated 41 cases, 27 locks and 2,092
+rejections. Dump opening checks and 66 capability launches passed.
+
+The full self-test passed including 581 console, 114 timeline, 127 image
+read and 3,112 command checks. Twelve record-event trials passed 27,500
+replay checks. Eight image tests and 182 public-content tests passed.
+The separate live Win32 controls passed 380 checks on five owned children,
+591 harness and 614 product journal checks, and 244 checks on four owned
+DLL cases. No owned children remained. These controls do not establish
+physical LA57, real crash file support across Windows builds, an atomic
+mapping lifetime, report authenticity or a complete VS1 result.

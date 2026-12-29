@@ -25,6 +25,7 @@
 #include "HiveScanner.h"
 #include "HvPostureScanner.h"
 #include "DumpAnalyzer.h"
+#include "DumpImageCapture.h"
 #include "DumpObservationSource.h"
 #include "DumpReadObservationJson.h"
 #include "MinidumpIat.h"
@@ -1006,6 +1007,16 @@ static BOOL WINAPI ImageCaptureInterruptHandler(DWORD controlType)
     if (controlType != CTRL_C_EVENT && controlType != CTRL_BREAK_EVENT) { return FALSE; }
     g_StopRequested.store(true);
     return TRUE;
+}
+
+static bool InstallImageCaptureInterruptHandler()
+{
+    if (SetConsoleCtrlHandler(ImageCaptureInterruptHandler, TRUE))
+    {
+        return true;
+    }
+    DWORD member = 0;
+    return GetConsoleProcessList(&member, 1) == 0;
 }
 
 static BOOL WINAPI ConsoleHandler(DWORD controlType)
@@ -23245,7 +23256,7 @@ static void PrintKmonHelp()
     std::wcout << L"  !kmon graph <file.kncase|sweep.knsweep> [/node id] [/depth 0..8] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]\n";
     std::wcout << L"  !kmon dump-read <file.dmp> <hex-address> <length 1..4096> [/receipts | /init-receipts] [/json]\n";
     std::wcout << L"  !kmon dump-image-iat <user-minidump> <dump-sha256> <reference-pe> <pe-sha256> <export-name> [/declaration] [/json]\n";
-    std::wcout << L"  !kmon verify-image <reference> <dump> <hex-base> <hex-rva> <length 1..4096> <new-directory> [/json]\n";
+    std::wcout << L"  !kmon verify-image <reference> <dump> <hex-base> <hex-rva> <length 1..4096> <new-directory> [/receipts] [/json]\n";
     std::wcout << L"  !kmon replay-image-source <capture-report> <report-sha256> [directory|capture.kncapture] [/iat:export-name] [/kmon-query|/kmon-query-inputs file.kncase receipt-directory] [/json]\n";
     std::wcout << L"  !kmon replay-image <directory|capture.kncapture|slice.knslice|sweep.knsweep> [/current] [/json]\n";
     std::wcout << L"  !kmon journal-image-approval <directory|capture.kncapture|slice.knslice|sweep.knsweep|assessment.knscopeapproval> <changes.knchange> <policy.knapproval> <policy-sha256> <private-store> <collection-id> [/json]\n";
@@ -23789,34 +23800,59 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
     if (action == L"verify-image")
     {
         uint64_t base = 0, rva = 0, length = 0;
-        if (args.size() < 8 || args.size() > 9 || args[2].empty() || args[3].empty() || args[7].empty() ||
-            !ParseUnsigned(args[4], 16, &base) || !ParseUnsigned(args[5], 16, &rva) || rva > UINT32_MAX ||
-            !ParseUnsigned(args[6], 10, &length) || length == 0 || length > 4096 ||
-            (args.size() == 9 && ToLower(args[8]) != L"/json"))
+        bool receipts = false;
+        bool json = false;
+        bool valid = args.size() >= 8 && args.size() <= 10;
+        for (size_t i = 8; valid && i < args.size(); ++i)
         {
-            std::wcerr << L"usage: !kmon verify-image <reference> <dump> <hex-base> <hex-rva> <length 1..4096> <new-directory> [/json]\n";
+            const auto flag = ToLower(args[i]);
+            if (flag == L"/receipts" && !receipts)
+            {
+                receipts = true;
+            }
+            else if (flag == L"/json" && !json)
+            {
+                json = true;
+            }
+            else
+            {
+                valid = false;
+            }
+        }
+        const auto operand = [](const std::wstring& text)
+        {
+            return !text.empty() && ToLower(text) != L"/receipts" && ToLower(text) != L"/json";
+        };
+        if (!valid || !operand(args[2]) || !operand(args[3]) || !operand(args[7]) ||
+            !ParseUnsigned(args[4], 16, &base) || !ParseUnsigned(args[5], 16, &rva) || rva > UINT32_MAX ||
+            !ParseUnsigned(args[6], 10, &length) || length == 0 || length > 4096)
+        {
+            constexpr auto usage = L"usage: !kmon verify-image <reference> <dump> <hex-base> <hex-rva> <length 1..4096> <new-directory> [/receipts] [/json]\n";
+            const auto sink = GetStdHandle(STD_ERROR_HANDLE);
+            std::vector<DistinctArtifactInput> leases;
+            if (GetFileType(sink) == FILE_TYPE_DISK)
+            {
+                if (args.size() > 10)
+                {
+                    return WithholdArtifactOutput(transcriptError, usage);
+                }
+                for (size_t i = 2; i < args.size(); ++i)
+                {
+                    if (operand(args[i]) && !HoldImageCommandOperand(sink, args[i], leases))
+                    {
+                        return WithholdArtifactOutput(transcriptError, usage);
+                    }
+                }
+            }
+            std::wcerr << usage;
             return 2;
         }
-        std::wstring error;
-        ImageVerificationRecipe recipe;
-        bool captured = false;
-        try
+        if (receipts && directJsonOutput && !InstallImageCaptureInterruptHandler())
         {
-            auto source = OpenDumpObservationSource(args[3], &error);
-            captured = source && CaptureImageRecipe(args[2], *source, base, static_cast<uint32_t>(rva),
-                static_cast<uint32_t>(length), args[7], &recipe, &error, &g_StopRequested);
+            return 1;
         }
-        catch (const std::exception&)
-        {
-            error = L"image capture could not materialize bounded artifacts";
-        }
-        std::wcout << L"{\"schema\":\"kn.image_capture.v1\",\"status\":" << mcpjson::Quote(captured ? L"recorded" : L"failed")
-            << L",\"reference_sha256\":" << mcpjson::Quote(recipe.ReferenceSha256) << L",\"source_id\":" << mcpjson::Quote(recipe.SourceId)
-            << L",\"consistency\":" << mcpjson::Quote(recipe.SourceConsistency) << L",\"policy\":" << mcpjson::Quote(recipe.Policy)
-            << L",\"original_claim_recorded\":" << (captured ? L"true" : L"false")
-            << L",\"collector_authenticated\":false,\"execution_observed\":false,\"error\":"
-            << mcpjson::Quote(error) << L",\"result\":" << (captured ? recipe.RecordedResult : L"null") << L"}\n";
-        return captured ? 0 : 1;
+        return RunDumpImageCaptureCommand(args[2], args[3], base, static_cast<uint32_t>(rva),
+            static_cast<uint32_t>(length), args[7], &g_StopRequested, receipts, directJsonOutput);
     }
     if (action == L"replay-irp")
     {
@@ -56268,10 +56304,9 @@ int wmain(int argc, wchar_t** argv)
     {
         // This one-shot route runs before the interactive handler. Let the
         // collector finish publishing its original observations on interruption.
-        if (!SetConsoleCtrlHandler(ImageCaptureInterruptHandler, TRUE))
+        if (!InstallImageCaptureInterruptHandler())
         {
-            DWORD member = 0;
-            if (GetConsoleProcessList(&member, 1)) { return 1; }
+            return 1;
         }
         return RunProcessImageCaptureCommand(std::vector<std::wstring>(argv + 2, argv + argc), &g_StopRequested);
     }

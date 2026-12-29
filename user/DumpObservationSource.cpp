@@ -675,6 +675,12 @@ ObservationReadSet DumpReadSession::Snapshot() const
     return Physical->Snapshot();
 }
 
+std::optional<bool> DumpReadSession::RevalidateFileIdentity(uint32_t& status) const
+{
+    std::lock_guard<std::mutex> lock(Mutex);
+    return Source->RevalidateFileIdentity(status);
+}
+
 std::unique_ptr<DumpObservationSource> OpenDumpObservationSource(const std::wstring& path, std::wstring* error,
     DumpInitializationObservation* initialization, std::wstring_view expectedHeaderSha256)
 {
