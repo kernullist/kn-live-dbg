@@ -59,7 +59,7 @@ def deterministic(o, data):
              "reentrant", "backward_between", "backward_inside", "last_phase_overrun", "depletion", "cancel", "continued", "continued_slow"}
     current = data["scenarios"][0]["final"]["policy"] == PERIODIC
     if current:
-        names.update(("periodic", "periodic_spike", "periodic_cancel", "periodic_alone", "periodic_busy"))
+        names.update(("periodic", "periodic_spike", "periodic_cancel", "periodic_alone", "periodic_busy", "driver_cancel"))
     o.check(data["schema"] == "kn.discovery_scheduler_fixtures.v1" and data["synthetic_clock"] is True and
             len(data["scenarios"]) == len(names) and
             {s["name"] for s in data["scenarios"]} == names, "explicit complete synthetic corpus")
@@ -153,15 +153,19 @@ def deterministic(o, data):
                 continued = call["continued"]
                 o.check(continued == (name in ("continued", "continued_slow") and phase == 18 and index < 30), "only injected continuation")
                 o.check(fault == (name == "head_fault" and phase == 2), "only injected scanner faults")
-                o.check(cancelled == (name == "cancel" and index == 0 or
+                driver_stop = name == "driver_cancel" and phase == 4 and not cancelled_turns
+                o.check(cancelled == (name == "cancel" and index == 0 or driver_stop or
                                       name == "periodic_cancel" and last_hidden and not cancelled_turns),
-                        "only injected pre-entry cancellation")
+                        "only injected pre-entry or in-flight cancellation")
                 p["faults"] += fault
                 p["cancelled"] += cancelled
                 p["continued"] += continued
                 p["returned"] += not fault and not cancelled and not continued
                 g["fault"] |= fault
                 end = call["end"]
+                if driver_stop:
+                    o.check(end == now + 3200 and call["requests"] == [[2, end]] and not call["first"],
+                            "work elapsed and a new request arrived during the third mapper phase")
                 if load:
                     if cancelled:
                         duration = 0
@@ -237,7 +241,7 @@ def deterministic(o, data):
         o.check([int(final[k]) for k in ("turns", "exhausted_turns", "overrunning_turns", "stopped_turns", "invalid_clocks", "analysis_yield_faults", "reentrant_calls")] ==
                 [turns, exhausted, overrun, stopped, invalid, yield_faults, int(name == "reentrant")], f"{name}: actual turn outcomes")
         o.histogram(final["turn_service"], turn_service)
-        o.check(int(final["cancelled_turns"]) == cancelled_turns, "pre-entry cancellations are separate from completed and stopped turns")
+        o.check(int(final["cancelled_turns"]) == cancelled_turns, "cancellations are separate from completed and stopped turns")
         o.check(int(final["requests"]) == sum(g["requests"] for g in groups), "all request admissions counted")
         for i, (actual, g) in enumerate(zip(final["groups"], groups)):
             for key, model in (("requests", "requests"), ("coalesced_requests", "coalesced"), ("consumed_request_batches", "consumed"),
@@ -260,7 +264,13 @@ def deterministic(o, data):
                     actual["last_return_ms"] == (str(p["last_return"]) if p["last_return"] is not None else None), "return clocks exclude fault and invalid clock")
             for key, model in (("service", "service"), ("failed_service", "failed"), ("cancelled_service", "cancelled_service"), ("continued_service", "continued_service"), ("attempt_gap", "gap")):
                 o.histogram(actual[key], p[model])
-        if name == "periodic_alone":
+        if name == "driver_cancel":
+            mapper = [call for turn in scenario["turns"] for call in turn["trace"] if call["group"] == 2]
+            o.check([call["phase"] for call in mapper[:5]] == [2, 3, 4, 4, 5] and
+                    len({call["due"] for call in mapper[:5]}) == 1 and
+                    phases[4]["cancelled_service"] == [3200] and groups[2]["consumed"] == 1,
+                    "retry interrupted work with original debt before consuming the pending request")
+        elif name == "periodic_alone":
             o.check(len(dispatch_order) > 1 and set(dispatch_order) == {1}, "no dependency on disabled peers")
         elif name == "midcycle_request":
             o.check(groups[2]["returned"] == 2 and groups[2]["consumed"] == 2 and groups[2]["request"] is None,
@@ -282,7 +292,8 @@ def deterministic(o, data):
 
 
 def integration(o, data):
-    o.check(data["schema"] == "kn.discovery_scheduler_test.v1" and data["passed"] is True and data["checks"] == 15,
+    expected = 16 if data["pending"]["policy"] == PERIODIC else 15
+    o.check(data["schema"] == "kn.discovery_scheduler_test.v1" and data["passed"] is True and data["checks"] == expected,
             "actual worker controls passed")
     o.check(data["driver_loaded"] is False and data["worker_native_phases_dispatched"] is False and
             "native_scans_executed" not in data, "worker binding-gate scope is separate from the native fixtures")

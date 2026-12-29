@@ -39049,3 +39049,104 @@ wait samples. Replay of the first and affinity records passed nine of
 ten checks each. The equality control required a measured
 `writer_wait.max_us` and received null. The writer wait threshold
 boundary remains unverified.
+
+## Driver pass cancellation on 2026-12-29
+
+**Controlled checks.** In the [discovery oracle](../tools/test-discovery-scheduling.py)
+the third mapper phase consumed 3,200 ms and received another request
+during cancellation. The trace started with phases 2, 3, 4, 4, 5 and
+retained the original due time across the retry. The pending request
+was consumed once in a later cycle. A separate comparison rejected
+53 changes to calls, retry clocks, counters, histograms and cursor
+state. A stopped controller kept its previous cadence, reference and
+report cursors and emitted no new record. The reference window retained
+position 4 when interrupted after 0, 2, 7 or 10 visits. An uninterrupted
+shorter list still reset it to zero. These controls use a simulated
+clock or an unopened device.
+
+The independent scheduler checked 97,331 conditions on the core and
+97,353 with the controller. The Release x64 controller SHA-256 starts
+with `AC73176B57B4956A`. Its 581 console checks included a private
+COW observation and EFS. The 114 timeline, 127 image read, 3,116
+command and eight image controls passed. There were 12 recording
+trials and 27,181 replay checks. All 186 public-content tests passed.
+
+**Live background worker.** Four 85 s sessions used the same setup,
+driver and runner source as the [prior measurements](#periodic-candidate-dispatch-on-2026-12-29).
+The new executable linked the rebuilt product objects and had SHA-256
+prefix `98C61D9036D7A503`. The table uses milliseconds. The request
+offset is the time from the start of `unbacked_drivers` to the stop
+request. The remaining service ends at the cancellation boundary.
+Stop also includes all other work before the call returned.
+
+| Active | Request offset | Cancelled service | Remaining service | Stop | Dispatches / batches | First / revisit |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 85,125 | n/a | n/a | n/a | 2,766 | 5 / 4 | 4 / 0 |
+| 85,000 | 969 | 5,125 | 4,156 | 5,796 | 6 / 5 | 4 / 0 |
+| 85,062 | 6,406 | 8,875 | 2,469 | 3,766 | 5 / 4 | 0 / 0 |
+| 85,125 | 6,969 | 9,141 | 2,172 | 3,828 | 5 / 4 | 4 / 0 |
+
+The first session ended in `communication` before a driver pass.
+In the other three there was one attempt, one cancellation, zero
+returns, faults or continuations and no last return for this phase.
+The mapper group retained its original cycle due time and ten pending
+phases starting at `unbacked_drivers`. None of the later mapper phases
+ran. Stop took another 1,297 to 1,656 ms after cancellation. In the
+two prior sessions the same phase ran for 12,219 and 10,344 ms after
+the request. The requests fell at different points. These measurements
+cannot guarantee a maximum stop time or identify which internal call
+was running.
+
+The EFS files matched the in-memory exports for all 5,164 rows
+(18,213,681 bytes). No drops, rotations, pending captures, capture
+failures or evidence failures were reported. Both temporary driver
+registrations were removed and no matching test process or CLR session
+remained. The four recording and timing checks matched the measured
+data but returned 3. Each second dispatch expired before any reads.
+CPU integrity occupied 22,078 to 24,891 ms. There were 187 completed
+pairs with termination and zero threads and 12 successful first
+observations across sessions. There were no successful revisits.
+
+**Longer controls.** With only the run limit changed to 120 s
+(`EE39B18200CD523B`), the driver pass returned after 13,297 ms,
+27,719 ms before stop. There were zero cancellations. The pending
+phase advanced to `module_inventory` with nine remaining, but it did
+not start in this session. Active time was 120,094 ms and stop took
+4,359 ms. The 1,410 rows matched both copies. The second, sixth and
+seventh process dispatches were already expired after waiting 21,187,
+13,078 and 17,593 ms. Four batches completed with 44 terminated
+pairs and no successful first observations or revisits. Replay exited 3.
+
+An attempted 180 s run (`4F289891E0E9E021`) reached the outer
+180 s process timeout before normal shutdown. Its report was empty.
+It is excluded from the completed runs. The driver stopped and its
+registration was deleted. A CLR trace remained after forced exit.
+The precheck had been clear. The trace PID matched the encrypted
+test directory created during this run, the recorded start ticks
+and the process exit. Only this session was stopped. A fresh check
+found no matching driver, registration, process or trace.
+
+The retry used a 140 s observation limit with the same outer timeout
+(`F1FF90916E217C25`). Available memory was about 2.5 GiB before the
+run. Treat this as a separate observation. The collector ran 140,125 ms
+and stop took 5,765 ms. It stopped in `kernel_threads` before entering
+the driver pass. CPU integrity occupied 60,313 ms. Subsequent mapper
+dispatch after a normal driver return remains unverified on this host.
+
+The 737 rows matched the export. Of six process dispatches only two
+supplied batches. One expired at dispatch after waiting 59,859 ms.
+Two expired after start with zero charged calls, with queue / execution
+times of 594 / 10,062 and 6,344 / 8,593 ms. The final dispatch waited
+3,438 ms, ran 6,562 ms and expired with 95,554 calls charged.
+These are live examples of both [post-start expiry stages](#candidate-scan-deadlines-on-2026-12-29).
+There were nine deferrals, 31 terminated pairs, no successful first
+observations or revisits and no preparation expiry. Agreement with
+the final recording and schedule still produced exit 3.
+
+Across all six closed sessions 7,311 rows (28,123,700 bytes) matched
+the ring exports without drops or rotation. Of 34 process attempts,
+23 produced batches. Eight expired at dispatch and three after start.
+No matching service, driver, test process or CLR trace remained.
+The private data and the interrupted run are excluded from source
+control. The default core suite passed with two optional pressure
+input checks skipped as in the prior run.

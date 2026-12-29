@@ -13127,10 +13127,23 @@ boundaries handle exceptions independently, so a persistent analysis failure
 cannot prevent discovery from being called. After an exception the
 worker keeps its 50 or 200 ms delay. After both calls return it can
 [service one preparation notice](#analysis-work-during-idle-waits)
-within that interval. Stop observed
-after selection but before scanner entry returns an explicit cancellation:
-the selected phase and original cycle debt remain pending. Stop/reset does not
-claim those phases were observed. Reset occurs only after the worker joins.
+within that interval. A stop observed after selection can cancel the
+scanner before entry or at a cooperative boundary inside it. Its
+phase and original cycle due time remain pending. The scheduler
+charges elapsed time to `cancelled_service` and ends that turn.
+Reset occurs only after the worker joins.
+
+The `unbacked_drivers` phase checks for stop around the synchronous
+inventory, driver, device and type-list calls and between records.
+The thread retains ownership until the current call returns. Results
+awaiting processing at a stop checkpoint are discarded. Records already
+published remain visible. An interrupted reference pass keeps the
+previous cursor because a prefix cannot determine the end of the list.
+A finished reference pass can advance even if a later call is cancelled.
+The type-list report cursor advances after reporting. Its next due
+tick is committed after the attempt, including an ordinary failed or
+withheld attempt. Neither cursor implies that the whole phase succeeded.
+No in-flight system or scanner call is forcibly interrupted.
 
 A scanner can also return `Continued`: its phase and original cycle due time
 remain pending, but that group cannot dispatch again in the same turn. Other

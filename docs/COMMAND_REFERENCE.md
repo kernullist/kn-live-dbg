@@ -10760,6 +10760,14 @@ If a peer went last, its latest dispatch must be at or after that
 return. Equal ticks can describe adjacent callbacks. The final
 statistics alone cannot establish every intermediate dispatch.
 
+For a stop during a mapper phase, also inspect the final
+`discovery_scheduling_json` in `coverage.pipeline`. Check
+`cancelled` and `cancelled_service` against the phase's attempts
+and the group's `cycle_active`, `next_phase` and `pending_since_ms`.
+The last return clock excludes cancelled attempts and may refer to
+an earlier cycle. The candidate timing result only compares the
+process schedule and its ordering relative to peers.
+
 `scan_schedule.matched` reports timing agreement. `passed` also
 requires the recording and outcomes checks. Missing schedule evidence
 or a mismatch leaves durations null and returns 3. Malformed input

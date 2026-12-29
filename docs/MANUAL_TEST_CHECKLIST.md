@@ -402,6 +402,14 @@ file digest and source evidence for that case.
   Compare [device sessions](VALIDATION.md#periodic-candidate-dispatch-on-2026-12-29)
   at a fixed number of dispatches and a similar observation time.
   Report the number of peer phases alongside candidate coverage.
+- For [stop during a driver pass](VALIDATION.md#driver-pass-cancellation-on-2026-12-29)
+  keep the request, worker dispatch and join ticks. Count the run as
+  an in-flight test only if the request falls inside that attempt.
+  Compare the cancelled duration with ordinary return, failure and
+  continuation samples. Check the pending mapper phase and original
+  due time, the next session reset, file order and cleanup. Record
+  stops in a different phase separately. Run the synthetic retry and
+  cursor checks even if no live request lands in the target phase.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check

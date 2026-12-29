@@ -8,7 +8,7 @@ inline std::wstring DiscoverySchedulingFixturesJson()
     std::wstring scenarios;
     for (const std::wstring name : {L"fixed", L"flood", L"churn", L"blocked", L"slow", L"head_fault", L"midcycle_request",
         L"yield_fault", L"stop", L"reentrant", L"backward_between", L"backward_inside", L"last_phase_overrun", L"depletion", L"cancel", L"continued", L"continued_slow",
-        L"periodic", L"periodic_spike", L"periodic_cancel", L"periodic_alone", L"periodic_busy"})
+        L"periodic", L"periodic_spike", L"periodic_cancel", L"periodic_alone", L"periodic_busy", L"driver_cancel"})
     {
         const bool periodic = name.rfind(L"periodic", 0) == 0;
         KmonDiscoveryScheduling scheduler;
@@ -64,9 +64,19 @@ inline std::wstring DiscoverySchedulingFixturesJson()
                             [](KmonDiscoveryStep) -> KmonDiscoveryDispatch { throw std::runtime_error("recursive dispatch"); }, []() {}, []() { return false; });
                     }
                     const bool candidate = step.Group == KmonDiscoveryGroup::Hidden;
-                    const bool cancelled = !special && (name == L"cancel" || (name == L"periodic_cancel" && candidate));
+                    const bool driverStop = name == L"driver_cancel" && step.Phase == KmonDiscoveryPhase::UnbackedDrivers;
+                    const bool cancelled = !special && (name == L"cancel" || (name == L"periodic_cancel" && candidate) || driverStop);
                     const bool continued = (name == L"continued" || name == L"continued_slow") && phase == 18 && turn < 30;
-                    if (cancelled) { special = true; }
+                    if (cancelled)
+                    {
+                        special = true;
+                        if (driverStop)
+                        {
+                            now += 3200;
+                            request(group, now, requests);
+                            stopping = true;
+                        }
+                    }
                     else if (name == L"backward_inside" && !special) { --now; special = true; }
                     else if (periodic)
                     {

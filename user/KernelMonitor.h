@@ -556,7 +556,7 @@ private:
         bool captureContexts);
     void ScanMapperRemnants();
     void ScanPoolMappedImages();
-    void ScanUnbackedDriverObjects();
+    KmonDiscoveryDispatch ScanUnbackedDriverObjects();
     // P0: baseline/diff of the loaded kernel module inventory that
     // NtQuerySystemInformation reports (the PsLoadedModuleList view).
     void ScanModuleInventory();

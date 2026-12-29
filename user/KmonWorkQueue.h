@@ -449,7 +449,18 @@ class KmonReferenceWindow
 {
 public:
     KmonReferenceWindow(size_t& cursor, size_t budget) : Cursor(cursor), Start(cursor), Next(cursor), Budget(budget) {}
-    ~KmonReferenceWindow() { Cursor = Next >= Seen ? 0 : Next; }
+    ~KmonReferenceWindow()
+    {
+        if (!Cancelled)
+        {
+            Cursor = Next >= Seen ? 0 : Next;
+        }
+    }
+    // An interrupted prefix cannot establish the length of the source.
+    void Cancel() noexcept
+    {
+        Cancelled = true;
+    }
     KmonReferenceWindow(const KmonReferenceWindow&) = delete;
     KmonReferenceWindow& operator=(const KmonReferenceWindow&) = delete;
     bool Select(bool available)
@@ -477,6 +488,7 @@ private:
     size_t Seen = 0;
     size_t Accepted = 0;
     bool Blocked = false;
+    bool Cancelled = false;
 };
 
 inline bool KmonWorkQueueSelfTest()
@@ -526,6 +538,17 @@ inline bool KmonWorkQueueSelfTest()
         for (size_t i = 0; i < 10; ++i) { ok = ok && !window.Select(false); }
     }
     ok = ok && cursor == 4; // Retry the same tail after a full queue.
+    for (size_t seen : {size_t{0}, size_t{2}, size_t{7}, size_t{10}})
+    {
+        ok = ok && cursor == 4;
+        KmonReferenceWindow window(cursor, 3);
+        for (size_t i = 0; i < seen; ++i)
+        {
+            window.Select(true);
+        }
+        window.Cancel();
+    }
+    ok = ok && cursor == 4;
     {
         KmonReferenceWindow window(cursor, 3);
         for (size_t i = 0; i < 2; ++i) { ok = ok && !window.Select(true); }

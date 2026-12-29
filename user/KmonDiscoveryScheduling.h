@@ -202,7 +202,7 @@ public:
                 catch (...) { finish(true); throw; }
                 if (result != KmonDiscoveryDispatch::Returned)
                 {
-                    // Stop can race selection before the actual scanner entry.
+                    // Stop may race selection or interrupt a cooperative scan.
                     // Retain that phase and its original cycle/request debt.
                     const auto end = sample();
                     --g.NextPhase;

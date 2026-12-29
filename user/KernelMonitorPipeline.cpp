@@ -3297,6 +3297,15 @@ bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics)
     const auto originalFollowup = monitor.NextRegionFollowupTickMs;
     check(monitor.DispatchDiscovery({KmonDiscoveryGroup::User, KmonDiscoveryPhase::UserPrune, true}) == KmonDiscoveryDispatch::Cancelled &&
         monitor.NextRegionFollowupTickMs == originalFollowup, "stop racing selection cancels before actual scanner setup");
+    monitor.ReferenceScanCursors[L"kernel:driver_dispatch"] = 7;
+    monitor.NextTypeListScanTickMs = 123;
+    monitor.DriverTypeListReportAfter = 456;
+    const auto beforeStop = monitor.Recent(0, false).size();
+    check(monitor.ScanUnbackedDriverObjects() == KmonDiscoveryDispatch::Cancelled &&
+        monitor.ReferenceScanCursors.at(L"kernel:driver_dispatch") == 7 &&
+        monitor.NextTypeListScanTickMs == 123 && monitor.DriverTypeListReportAfter == 456 &&
+        monitor.Recent(0, false).size() == beforeStop,
+        "stopped driver pass leaves the cursor, cadence and prior evidence intact");
     monitor.ResetTemporalDetections();
     check(!monitor.DiscoveryScheduling.HasRequest(KmonDiscoveryGroup::User) &&
         !monitor.DiscoveryScheduling.HasRequest(KmonDiscoveryGroup::Mapper), "session restart removes prior discovery requests");

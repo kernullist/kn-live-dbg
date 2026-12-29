@@ -9593,7 +9593,7 @@ KmonDiscoveryDispatch KernelMonitor::DispatchDiscovery(KmonDiscoveryStep step)
     case KmonDiscoveryPhase::Hidden: ScanHiddenProcesses(&step); break;
     case KmonDiscoveryPhase::MapperRemnants: ScanMapperRemnants(); break;
     case KmonDiscoveryPhase::PoolImages: ScanPoolMappedImages(); break;
-    case KmonDiscoveryPhase::UnbackedDrivers: ScanUnbackedDriverObjects(); break;
+    case KmonDiscoveryPhase::UnbackedDrivers: return ScanUnbackedDriverObjects();
     case KmonDiscoveryPhase::ModuleInventory: ScanModuleInventory(); break;
     case KmonDiscoveryPhase::ImageIntegrity: ScanKernelImageIntegrity(); break;
     case KmonDiscoveryPhase::DriverTamper: ScanDriverTamper(); break;
@@ -13933,9 +13933,14 @@ static bool KmonTypeListReportCapped(uint64_t dropped, uint64_t deferred)
     return dropped > 0 || deferred > 0;
 }
 
-void KernelMonitor::ScanUnbackedDriverObjects()
+KmonDiscoveryDispatch KernelMonitor::ScanUnbackedDriverObjects()
 {
-    KmonReferenceWindow dispatchWindow(ReferenceScanCursors[L"kernel:driver_dispatch"], 64);
+    // Calls already in flight own their buffers until return. Stop between
+    // calls and records without treating an unfinished pass as a complete view.
+    if (StopRequested.load())
+    {
+        return KmonDiscoveryDispatch::Cancelled;
+    }
     DeviceClient* device = nullptr;
     SymbolEngine* symbols = nullptr;
     {
@@ -13951,10 +13956,19 @@ void KernelMonitor::ScanUnbackedDriverObjects()
             L"driver_object",
             L"unbacked DRIVER_OBJECT scan skipped; kernel device is not open",
             L"Device is null or closed");
-        return;
+        return KmonDiscoveryDispatch::Returned;
     }
     ClearEmittedKey(L"scan_failed:drvobj:device");
-    if (!EnsureLoadedKernelModules(symbols, true))
+    if (StopRequested.load())
+    {
+        return KmonDiscoveryDispatch::Cancelled;
+    }
+    const bool inventoryReady = EnsureLoadedKernelModules(symbols, true);
+    if (StopRequested.load())
+    {
+        return KmonDiscoveryDispatch::Cancelled;
+    }
+    if (!inventoryReady)
     {
         EmitMappedResidue(
             L"scan_failed:drvobj:inventory",
@@ -13962,7 +13976,7 @@ void KernelMonitor::ScanUnbackedDriverObjects()
             L"driver_object",
             L"unbacked DRIVER_OBJECT scan skipped; kernel module inventory unavailable",
             L"LoadKernelModules failed or empty");
-        return;
+        return KmonDiscoveryDispatch::Returned;
     }
     ClearEmittedKey(L"scan_failed:drvobj:inventory");
 
@@ -13970,7 +13984,16 @@ void KernelMonitor::ScanUnbackedDriverObjects()
     DriverIntegrityOptions options;
     DriverIntegrityResult result = {};
     std::wstring error;
-    if (!scanner.ScanDrivers(options, &result, &error))
+    if (StopRequested.load())
+    {
+        return KmonDiscoveryDispatch::Cancelled;
+    }
+    const bool driversReady = scanner.ScanDrivers(options, &result, &error);
+    if (StopRequested.load())
+    {
+        return KmonDiscoveryDispatch::Cancelled;
+    }
+    if (!driversReady)
     {
         EmitMappedResidue(
             L"scan_failed:drvobj",
@@ -13978,7 +14001,7 @@ void KernelMonitor::ScanUnbackedDriverObjects()
             L"driver_object",
             L"unbacked DRIVER_OBJECT scan failed",
             error.empty() ? L"Scan returned false" : error);
-        return;
+        return KmonDiscoveryDispatch::Returned;
     }
     ClearEmittedKey(L"scan_failed:drvobj");
     if (result.Truncated)
@@ -13995,8 +14018,14 @@ void KernelMonitor::ScanUnbackedDriverObjects()
         ClearEmittedKey(L"scan_failed:drvobj:truncated");
     }
 
+    KmonReferenceWindow dispatchWindow(ReferenceScanCursors[L"kernel:driver_dispatch"], 64);
     for (const DriverIntegrityRecord& record : result.Records)
     {
+        if (StopRequested.load())
+        {
+            dispatchWindow.Cancel();
+            return KmonDiscoveryDispatch::Cancelled;
+        }
         const bool unbackedStart =
             record.HasDriverStart &&
             record.DriverStart != 0 &&
@@ -14257,12 +14286,25 @@ void KernelMonitor::ScanUnbackedDriverObjects()
     // only path that reaches them.
     {
         std::wstring backrefError;
-        if (scanner.ScanDeviceDriverBackrefs(knownDriverObjects, &backrefs, &backrefError))
+        if (StopRequested.load())
+        {
+            return KmonDiscoveryDispatch::Cancelled;
+        }
+        const bool backrefsReady = scanner.ScanDeviceDriverBackrefs(knownDriverObjects, &backrefs, &backrefError);
+        if (StopRequested.load())
+        {
+            return KmonDiscoveryDispatch::Cancelled;
+        }
+        if (backrefsReady)
         {
             backrefViewComplete = backrefs.Complete && backrefs.DirectoryFound;
             ClearEmittedKey(L"scan_failed:devbackref");
             for (const AnonymousDriverBackrefRecord& anonymous : backrefs.AnonymousDrivers)
             {
+                if (StopRequested.load())
+                {
+                    return KmonDiscoveryDispatch::Cancelled;
+                }
                 const std::wstring driverLabel = anonymous.DriverName.empty()
                     ? HexU64(anonymous.DriverObject)
                     : anonymous.DriverName;
@@ -14299,6 +14341,10 @@ void KernelMonitor::ScanUnbackedDriverObjects()
             }
             for (const std::wstring& warning : backrefs.Warnings)
             {
+                if (StopRequested.load())
+                {
+                    return KmonDiscoveryDispatch::Cancelled;
+                }
                 EmitMappedResidue(
                     L"scan_failed:devbackref:warning",
                     std::wstring(),
@@ -14330,12 +14376,17 @@ void KernelMonitor::ScanUnbackedDriverObjects()
 
         const uint64_t typeListNow = GetTickCount64();
         bool typeListDue = false;
+        uint64_t nextTypeListTick = 0;
         {
             std::lock_guard<std::mutex> lock(WatchMutex);
+            if (StopRequested.load())
+            {
+                return KmonDiscoveryDispatch::Cancelled;
+            }
             if (NextTypeListScanTickMs == 0 || typeListNow >= NextTypeListScanTickMs)
             {
                 typeListDue = true;
-                NextTypeListScanTickMs = typeListNow +
+                nextTypeListTick = typeListNow +
                     (IsMapperWatchActive()
                         ? kTypeListScanWatchIntervalMs
                         : kTypeListScanIntervalMs);
@@ -14359,9 +14410,14 @@ void KernelMonitor::ScanUnbackedDriverObjects()
             {
                 DriverTypeListResult typeList = {};
                 std::wstring typeListError;
-                if (!scanner.ScanTypeListDriverObjects(
-                        knownDriverObjects, backrefs.DeviceDriverObjects, &typeList, &typeListError,
-                        DriverTypeListReportAfter))
+                const bool typeListReady = scanner.ScanTypeListDriverObjects(
+                    knownDriverObjects, backrefs.DeviceDriverObjects, &typeList, &typeListError,
+                    DriverTypeListReportAfter);
+                if (StopRequested.load())
+                {
+                    return KmonDiscoveryDispatch::Cancelled;
+                }
+                if (!typeListReady)
                 {
                     EmitMappedResidue(
                         L"scan_failed:drvobj:typelist",
@@ -14374,7 +14430,6 @@ void KernelMonitor::ScanUnbackedDriverObjects()
                 }
                 else
                 {
-                    DriverTypeListReportAfter = typeList.NextReportAfter;
                     ClearEmittedKey(L"scan_failed:drvobj:typelist");
                     if (typeList.Truncated || typeList.OutputTruncated || typeList.CandidateReadFailures != 0 ||
                         !typeList.TypeValidationAvailable)
@@ -14398,6 +14453,10 @@ void KernelMonitor::ScanUnbackedDriverObjects()
                     size_t typeListDeferred = 0;
                     for (const AnonymousTypeListDriverRecord& anonymous : typeList.AnonymousDrivers)
                     {
+                        if (StopRequested.load())
+                        {
+                            return KmonDiscoveryDispatch::Cancelled;
+                        }
                         // An object that owns a device but is missing from the
                         // \Device walk is only "unreachable" when that walk
                         // completed; otherwise the device view is unavailable
@@ -14477,10 +14536,15 @@ void KernelMonitor::ScanUnbackedDriverObjects()
                     {
                         ClearEmittedKey(L"scan_failed:drvobj:typelist:reportcap");
                     }
+                    DriverTypeListReportAfter = typeList.NextReportAfter;
                 }
             }
+            // Commit only after the scheduled attempt and its reporting end.
+            std::lock_guard<std::mutex> lock(WatchMutex);
+            NextTypeListScanTickMs = nextTypeListTick;
         }
     }
+    return KmonDiscoveryDispatch::Returned;
 }
 
 void KernelMonitor::ScanOrphanMappedPages()
