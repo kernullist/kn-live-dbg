@@ -147,6 +147,78 @@ void HiddenProcessHints::Reset()
     Draining = Changed = false;
 }
 
+std::vector<HiddenProcessRecord*> SelectHiddenProcessCandidates(
+    std::map<uint32_t, HiddenProcessRecord>& views, const std::vector<uint32_t>& cidPids,
+    const std::vector<uint32_t>& extraPids, HiddenProcessReader& reader, HiddenProcessHints* hints,
+    const std::function<uint64_t()>& clockMs, HiddenProcessDiscovery& discovery)
+{
+    discovery = {};
+    for (const uint32_t pid : cidPids)
+    {
+        auto& view = views[pid];
+        view.ProcessId = pid;
+        view.InCidTable = true;
+    }
+    discovery.Offered = extraPids.size();
+    discovery.Unvisited = discovery.Offered;
+    for (const uint32_t pid : extraPids)
+    {
+        if (reader.Stopped())
+        {
+            break;
+        }
+        --discovery.Unvisited;
+        if (pid <= 4)
+        {
+            ++discovery.Filtered;
+            continue;
+        }
+        uint64_t object = 0;
+        const bool resolved = hints ? hints->Resolve(reader, pid, &object, clockMs()) :
+            reader.Resolve(pid, &object);
+        if (!resolved || !object)
+        {
+            ++discovery.Unresolved;
+            continue;
+        }
+        ++discovery.Accepted;
+        auto& view = views[pid];
+        view.ProcessId = pid;
+        view.ResolvedHint = true;
+        if (!view.Eprocess)
+        {
+            view.Eprocess = object;
+        }
+    }
+
+    std::vector<HiddenProcessRecord*> candidates;
+    discovery.Observed = views.size();
+    for (auto& item : views)
+    {
+        auto& view = item.second;
+        const auto d = view.Discovery();
+        const unsigned mask = (d.Kernel ? 1u : 0u) | (d.Spi ? 2u : 0u) | (d.Toolhelp ? 4u : 0u) |
+            (d.Cid ? 8u : 0u) | (d.Handles ? 16u : 0u) | (d.ResolvedHint ? 32u : 0u);
+        discovery.CidPids += d.Cid ? 1 : 0;
+        discovery.HintPids += d.ResolvedHint ? 1 : 0;
+        discovery.Both += d.Cid && d.ResolvedHint ? 1 : 0;
+        if (view.ProcessId <= 4)
+        {
+            ++discovery.Reserved;
+            ++discovery.ReservedByMask[mask];
+            continue;
+        }
+        ++discovery.EligibleByMask[mask];
+        if (IsHiddenProcessCandidate(view.ProcessId, d))
+        {
+            candidates.push_back(&view);
+        }
+    }
+    discovery.Candidates = static_cast<uint32_t>(candidates.size());
+    discovery.Measured = true;
+    return candidates;
+}
+
 void HiddenProcessTailGroup::Add(uint64_t ageMs)
 {
     size_t bucket = 0;

@@ -2,6 +2,7 @@
 
 #include "HiddenProcessReport.h"
 
+#include <functional>
 #include <list>
 #include <map>
 #include <mutex>
@@ -65,6 +66,11 @@ private:
     bool Draining = false;
     bool Changed = false;
 };
+
+std::vector<HiddenProcessRecord*> SelectHiddenProcessCandidates(
+    std::map<uint32_t, HiddenProcessRecord>& views, const std::vector<uint32_t>& cidPids,
+    const std::vector<uint32_t>& extraPids, HiddenProcessReader& reader, HiddenProcessHints* hints,
+    const std::function<uint64_t()>& clockMs, HiddenProcessDiscovery& discovery);
 
 class HiddenProcessScheduler
 {

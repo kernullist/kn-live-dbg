@@ -19967,7 +19967,8 @@ static void HandleHiddenProcCommand(
                        << L" spi=" << (record.InSystemProcessInfo ? L"y" : L"n")
                        << L" toolhelp=" << (record.InToolhelp ? L"y" : L"n")
                        << L" handles=" << (record.InHandleOwners ? L"y" : L"n")
-                       << L" cid=" << (record.InCidTable ? L"y" : L"n");
+                       << L" cid=" << (record.InCidTable ? L"y" : L"n")
+                       << L" resolved_hint=" << (record.ResolvedHint ? L"y" : L"n");
             if (!record.Notes.empty())
             {
                 std::wcout << L" " << record.Notes;
@@ -19980,7 +19981,12 @@ static void HandleHiddenProcCommand(
                    << L" spi=" << result.SystemProcessInfoCount
                    << L" toolhelp=" << result.ToolhelpCount
                    << L" handle_owners=" << result.HandleOwnerCount
-                   << L" cid=" << result.CidTableCount
+                   << L" discovery_measured=" << (result.Discovery.Measured ? L"y" : L"n")
+                   << L" observed_pids=" << result.Discovery.Observed
+                   << L" reserved_pids=" << result.Discovery.Reserved
+                   << L" cid=" << result.Discovery.CidPids
+                   << L" resolved_hint=" << result.Discovery.HintPids
+                   << L" cid_and_hint=" << result.Discovery.Both
                    << L" suspicious=" << result.SuspiciousCount
                    << L" unverified=" << result.UnverifiedCount
                    << L" reconciled=" << result.ReconciledCount

@@ -53,7 +53,7 @@ bool IsHiddenProcessCandidate(uint32_t pid, const HiddenProcessMembership& disco
         return false;
     }
     const bool api = discovery.Spi || discovery.Toolhelp;
-    return discovery.Kernel ? !api : api || discovery.Cid || discovery.Handles;
+    return discovery.Kernel ? !api : api || discovery.Cid || discovery.Handles || discovery.ResolvedHint;
 }
 
 HiddenProcessLifetime ReadHiddenProcessLifetime(
@@ -282,6 +282,7 @@ HiddenProcessDecision QualifyHiddenProcess(uint32_t pid,
         }
     }
     result.Disposition = HiddenProcessDisposition::CrossViewDiscrepancy;
+    // The legacy cid_only reason refers to lifetime lookups, not discovery membership.
     result.Reason = q.Views.Kernel ? L"kernel_only" : api ? L"api_only" : L"cid_only";
     result.Notes = L"same sampled process lifetime had a complete cross-view discrepancy; no hiding mechanism or actor established";
     return result;

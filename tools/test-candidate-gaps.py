@@ -43,6 +43,8 @@ def returning_sample(sample, pid, i, start, before, after, comparison_end):
     assert record["pid"] == pid and record["state"] == record["reason"] == "reconciled"
     assert record["suspicious"] is False and record["unverified"] is False
     assert record["spi"] is True and record["toolhelp"] is True
+    assert record["resolved_hint"] is False and sample["source_count_scope"] == "record"
+    assert sample["spi"] == sample["toolhelp"] == 1 and sample["resolved_hint"] == 0
     when = comparison_end + after.index(pid) + 1
     same(record["qualification_visit"], dict(
         state="first_success", before_started_ms=start + before.index(pid), after_finished_ms=when,
@@ -56,7 +58,7 @@ def returning_sample(sample, pid, i, start, before, after, comparison_end):
                     active_threads=3, exit_time="0x0", auxiliary=False, state_transition=False)
     same(record["qualification"], dict(
         attempted=True, after_attempted=True, boundary_complete=True, budget_exceeded=False,
-        cancelled=False, source_changed=False, stable_lifetime=True, kernel_complete=True,
+        cancelled=False, source_changed=False, stable_lifetime=True, lookup_only=False, kernel_complete=True,
         spi_complete=True, toolhelp_complete=True, kernel=True, spi=True, toolhelp=True,
         kernel_eprocess=obj, kernel_create_time=created, kernel_has_create_time=True,
         before=lifetime, after=lifetime))

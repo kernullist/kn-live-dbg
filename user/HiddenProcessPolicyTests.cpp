@@ -1070,7 +1070,7 @@ bool HiddenProcessPolicySelfTest(uint32_t* checks)
         expect(q, State::Unverified, L"incomplete_comparison");
     }
     // Discovery can nominate a candidate, but it never supplies current proof.
-    for (unsigned bits = 0; bits < 32; ++bits)
+    for (unsigned bits = 0; bits < 64; ++bits)
     {
         HiddenProcessMembership d;
         d.Kernel = (bits & 1) != 0;
@@ -1078,8 +1078,17 @@ bool HiddenProcessPolicySelfTest(uint32_t* checks)
         d.Toolhelp = (bits & 4) != 0;
         d.Cid = (bits & 8) != 0;
         d.Handles = (bits & 16) != 0;
+        d.ResolvedHint = (bits & 32) != 0;
+        auto merged = d;
+        merged.Cid = d.Cid || d.ResolvedHint;
+        merged.ResolvedHint = false;
+        const bool candidate = d.Kernel ? !d.Spi && !d.Toolhelp : (bits & 62) != 0;
+        check(IsHiddenProcessCandidate(100, d) == candidate &&
+            IsHiddenProcessCandidate(100, merged) == candidate);
         const auto decision = QualifyHiddenProcess(100, d, {});
-        check(decision.Disposition == State::None || decision.Disposition == State::Unverified);
+        check(decision.Disposition == (candidate ? State::Unverified : State::None));
+        check(QualifyHiddenProcess(100, d, base).Disposition ==
+            (candidate ? State::CrossViewDiscrepancy : State::None));
         check(QualifyHiddenProcess(4, d, base).Disposition == State::None);
         check(QualifyHiddenProcess(0, d, base).Disposition == State::None);
     }

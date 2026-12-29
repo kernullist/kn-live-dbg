@@ -3546,7 +3546,8 @@ separate gate from the transport's synthetic tests and driver build.
 ## Process cross-view qualification
 
 `!hiddenproc` first discovers PID candidates from ActiveProcessLinks, SPI,
-Toolhelp, handle owners and CID entries. Those observations and image labels
+Toolhelp, handle owners and CID entries. KMON can additionally supply PIDs
+from creation notifications and watches. Those observations and image labels
 remain discovery hints. A second, bounded comparison binds each admitted
 candidate to `(PID, EPROCESS, CreateTime)` before and after fresh kernel/SPI/
 Toolhelp inventories. Each boundary sample brackets lifecycle reads with repeated
@@ -3564,6 +3565,39 @@ Missing fields, failed reads, identity changes and budgets produce `unverified`.
 SPI and Toolhelp share a process-list dependency and do not count as two
 independent proofs. Equality of sampled fields is not an atomic snapshot or an
 authentication of a potentially compromised kernel.
+
+<a id="process-discovery-membership"></a>
+
+**Discovery membership and denominators**
+
+[Candidate selection](../user/HiddenProcessScheduler.cpp) merges published
+CID entries into the discovery map before looking up the extra inputs.
+`cid_table` means the direct collector actually contributed the PID.
+`resolved_hint` means at least one extra lookup returned an accepted object.
+An existing discovery object takes precedence over later hints. Duplicate
+inputs still go through the reader in order. Watch entries, repeated
+notifications, and repeated queries have different denominators. An exited
+process can still resolve while a handle to it remains open.
+
+The [report](../user/HiddenProcessReport.cpp) exposes a
+`kn.process_discovery.v1` summary, including the per-source completion
+flags and two 64-bin arrays for unique PIDs above and at or below four.
+The array index is a bit mask, with bit 0 first in `bits`.
+Every observed PID contributes to one bin across the two arrays. An unset
+bit only means no positive contribution. Look at the source's completeness
+and inventory receipts before interpreting a gap. A skipped scan has
+`measured=false` and no bins. The summary has no names, PIDs or addresses.
+
+Only the first array is eligible for selection. A kernel-list PID is
+nominated when both API bits are clear. For other PIDs any API, CID,
+handle-owner or accepted extra lookup suffices. The priority and
+qualification rules are unchanged. The legacy `cid_only` reason refers to
+the fresh lifetime lookups when all three comparison views lack the PID.
+`qualification.lookup_only` makes that distinction explicit. Even a
+complete set of input inventories says nothing about whether every watch
+or notification still resolves. A stopped suffix of extra inputs makes the
+scan incomplete. See [interpretation](COMMAND_REFERENCE.md#process-discovery-counts)
+and [controls](VALIDATION.md#process-discovery-membership-on-2026-12-29).
 
 At most 128 candidates enter confirmation per scan under a cooperative
 five-second budget. CLI and KMON each retain a session scheduler across scanner

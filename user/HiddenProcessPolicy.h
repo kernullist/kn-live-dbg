@@ -76,6 +76,7 @@ struct HiddenProcessMembership
     bool Toolhelp = false;
     bool Cid = false;
     bool Handles = false;
+    bool ResolvedHint = false;
 };
 
 struct HiddenProcessQualification

@@ -1019,6 +1019,9 @@ def main():
     assert data["warnings"] == ['synthetic "warning"\nwith newline']
     records = data["records"]
     assert len(records) == 7
+    assert data["cid_table"] == 7 and data["resolved_hint"] == 0
+    assert all(r["cid_table"] is True and r["resolved_hint"] is False for r in records)
+    assert all(r["qualification"]["lookup_only"] is (index == 0) for index, r in enumerate(records))
     s = data["scheduling"]
     assert s["candidates"] == s["selected"] == s["attempted"] == s["after_attempted"] == 7
     assert s["before_on_time"] == 7

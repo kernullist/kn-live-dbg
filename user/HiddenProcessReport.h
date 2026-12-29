@@ -41,6 +41,7 @@ struct HiddenProcessRecord
     bool InToolhelp = false;
     bool InHandleOwners = false;
     bool InCidTable = false;
+    bool ResolvedHint = false;
     bool Suspicious = false;
     bool Unverified = false;
     bool Auxiliary = false;
@@ -56,7 +57,37 @@ struct HiddenProcessRecord
 
     HiddenProcessMembership Discovery() const
     {
-        return {InKernelList, InSystemProcessInfo, InToolhelp, InCidTable, InHandleOwners};
+        return {InKernelList, InSystemProcessInfo, InToolhelp, InCidTable, InHandleOwners, ResolvedHint};
+    }
+};
+
+// Count each observed PID once. A hint can also be in any of the inventories.
+struct HiddenProcessDiscovery
+{
+    bool Measured = false;
+    bool KernelComplete = false;
+    bool SpiComplete = false;
+    bool ToolhelpComplete = false;
+    bool HandlesComplete = false;
+    bool CidComplete = false;
+    uint64_t Offered = 0;
+    uint64_t Filtered = 0;
+    uint64_t Accepted = 0;
+    uint64_t Unresolved = 0;
+    uint64_t Unvisited = 0;
+    uint64_t Observed = 0;
+    uint32_t Reserved = 0;
+    uint32_t Candidates = 0;
+    uint32_t CidPids = 0;
+    uint32_t HintPids = 0;
+    uint32_t Both = 0;
+    std::array<uint32_t, 64> EligibleByMask{};
+    std::array<uint32_t, 64> ReservedByMask{};
+
+    bool InventoriesComplete() const
+    {
+        return Measured && KernelComplete && SpiComplete && ToolhelpComplete && HandlesComplete &&
+            CidComplete && !Unvisited;
     }
 };
 
@@ -234,7 +265,7 @@ struct HiddenProcessScanResult
     uint32_t SystemProcessInfoCount = 0;
     uint32_t ToolhelpCount = 0;
     uint32_t HandleOwnerCount = 0;
-    uint32_t CidTableCount = 0;
+    HiddenProcessDiscovery Discovery;
     uint32_t SuspiciousCount = 0;
     uint32_t UnverifiedCount = 0;
     uint32_t ReconciledCount = 0;
@@ -252,6 +283,7 @@ struct HiddenProcessScanResult
 };
 
 void AddHiddenProcessDecision(HiddenProcessScanResult& result, HiddenProcessRecord record);
+std::wstring BuildHiddenProcessDiscoveryJson(const HiddenProcessDiscovery& discovery);
 std::wstring BuildHiddenProcessHintJson(const HiddenProcessHintSummary& summary);
 std::wstring BuildHiddenProcessGapsJson(const HiddenProcessSessionEnd& tail);
 std::wstring BuildHiddenProcessSessionEndJson(const HiddenProcessSessionEnd& tail);

@@ -10375,13 +10375,15 @@ void KernelMonitor::IngestLiveTimeline(size_t maxCount, uint64_t budgetMs)
     }
 }
 
-static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, const HiddenProcessScheduling& stats, uint64_t timestamp)
+static KmonEvent KmonProcessReads(const HiddenProcessReadLog& log, const HiddenProcessScheduling& stats,
+    const HiddenProcessDiscovery& discovery, uint64_t timestamp)
 {
     KmonEvent event = {};
     event.Timestamp = timestamp;
     event.Kind = L"coverage.process_reads";
     event.Summary = L"Cross-view scalar reads and PID lookups";
     event.Evidence[L"process_reads_json"] = BuildHiddenProcessReadsJson(log, false);
+    event.Evidence[L"discovery_json"] = BuildHiddenProcessDiscoveryJson(discovery);
     event.Evidence[L"arrival_reservation_json"] = BuildHiddenProcessArrivalJson(stats);
     if (log.Budget.Enabled)
     {
@@ -10558,7 +10560,7 @@ void KernelMonitor::ScanHiddenProcesses(const KmonDiscoveryStep* step)
 
     if (result.ReadLog)
     {
-        RecordEvent(KmonProcessReads(*result.ReadLog, result.Scheduling, ts));
+        RecordEvent(KmonProcessReads(*result.ReadLog, result.Scheduling, result.Discovery, ts));
     }
     if (auto change = KmonCandidateTurnover(result.Scheduling, ts))
     {
@@ -10621,6 +10623,7 @@ void KernelMonitor::ScanHiddenProcesses(const KmonDiscoveryStep* step)
         event.Evidence[L"in_toolhelp"] = record.InToolhelp ? L"true" : L"false";
         event.Evidence[L"in_handles"] = record.InHandleOwners ? L"true" : L"false";
         event.Evidence[L"in_cid"] = record.InCidTable ? L"true" : L"false";
+        event.Evidence[L"resolved_hint"] = record.ResolvedHint ? L"true" : L"false";
         event.Evidence[L"membership_scope"] = L"discovery";
         event.Evidence[L"image_scope"] = L"discovery_pid_hint";
         event.Evidence[L"qualification_state"] = HiddenProcessDispositionName(record.Decision.Disposition);
@@ -25577,13 +25580,21 @@ bool KernelMonitorSelfTest()
             stats.ArrivalCount = stats.ReservedArrivals = stats.ArrivalAttempts = 3;
             stats.ArrivalPairs = 2;
             stats.ArrivalSuccesses = 1;
-            auto reads = KmonProcessReads(log, stats, stamp);
+            HiddenProcessDiscovery discovery;
+            discovery.Measured = true;
+            discovery.Offered = discovery.Accepted = 2;
+            discovery.Observed = discovery.HintPids = discovery.Candidates = 1;
+            discovery.EligibleByMask[32] = 1;
+            auto reads = KmonProcessReads(log, stats, discovery, stamp);
             if (!KmonWatchUnconditional(reads)) { break; }
             owner->RecordEvent(std::move(reads));
             const auto summaries = owner->Recent(1, false);
             if (summaries.size() != 1 || summaries[0].Kind != L"coverage.process_reads" ||
                 summaries[0].Evidence.at(L"display_suppressed") != L"true" ||
                 summaries[0].Evidence.at(L"process_reads_json") != BuildHiddenProcessReadsJson(log, false) ||
+                summaries[0].Evidence.at(L"discovery_json") != BuildHiddenProcessDiscoveryJson(discovery) ||
+                summaries[0].Evidence.at(L"discovery_json").find(L"\"resolved_hint\":1") == std::wstring::npos ||
+                FormatKmonJsonLine(summaries[0]).find(L"kn.process_discovery.v1") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"arrival_reservation_json") != BuildHiddenProcessArrivalJson(stats) ||
                 summaries[0].Evidence.at(L"arrival_reservation_json").find(L"\"succeeded\":1") == std::wstring::npos ||
                 summaries[0].Evidence.at(L"process_reads_json").find(L"\"lookup_returned_bytes\":39") == std::wstring::npos ||

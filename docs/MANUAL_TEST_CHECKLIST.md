@@ -7,6 +7,23 @@ Preserve failed runs, partial coverage and cleanup errors.
 
 ## Hidden-process fairness
 
+Check [discovery counts](COMMAND_REFERENCE.md#process-discovery-counts)
+with `tools/validate-hidden-process.ps1`. Its independent
+[discovery check](../tools/test-process-discovery.py) covers all nonempty
+membership combinations, reserved PIDs, a partial or missing CID inventory,
+duplicate and unresolved inputs, an interrupted suffix, measured empty
+and not-started scans. A single-record event must retain the parent
+schedule and give the source counts of its own row.
+
+For an authorized live run, first verify the local symbol worker in the
+same execution context as the controller. Use owned extra PIDs including
+one repeated live PID and a child whose handle remains open after exit.
+Compare unique PID counts with accepted lookup receipts. If the shared
+supplement budget stops before CID, expect an incomplete inventory even
+when every extra lookup succeeds. Keep a deliberate expired scheduling
+input separate from natural elapsed times. Record the device, layout,
+service cleanup and [actual limits](VALIDATION.md#process-discovery-membership-on-2026-12-29).
+
 Run `tools/validate-hidden-process.ps1` and repeat with `-Sanitize` for
 the production batch
 orchestrator's fixed 257/1,025 candidates, priority churn, failed prefix,

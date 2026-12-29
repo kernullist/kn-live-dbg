@@ -3,6 +3,7 @@
 #include "ObservationSourceJson.h"
 #include "McpJson.h"
 
+#include <locale>
 #include <sstream>
 #include <utility>
 
@@ -508,6 +509,46 @@ std::wstring BuildProcessSupplementJson(const HiddenProcessReadLog& log, bool ra
     return BuildReadSeries(log, log.Supplement, ranges, true);
 }
 
+std::wstring BuildHiddenProcessDiscoveryJson(const HiddenProcessDiscovery& d)
+{
+    std::wstringstream json;
+    json.exceptions(std::ios::badbit | std::ios::failbit);
+    json.imbue(std::locale::classic());
+    json << L"{\"schema\":\"kn.process_discovery.v1\",\"measured\":" << std::boolalpha << d.Measured;
+    if (d.Measured)
+    {
+        json << L",\"unit\":\"unique_pid\",\"complete\":{\"kernel\":" << d.KernelComplete
+            << L",\"spi\":" << d.SpiComplete << L",\"toolhelp\":" << d.ToolhelpComplete
+            << L",\"cid_table\":" << d.CidComplete << L",\"handle_owners\":" << d.HandlesComplete << L"}";
+        json << L",\"hint_inputs\":{\"offered\":" << d.Offered << L",\"filtered\":" << d.Filtered
+            << L",\"accepted\":" << d.Accepted << L",\"unresolved\":" << d.Unresolved
+            << L",\"unvisited\":" << d.Unvisited << L"}";
+        json << L",\"observed\":" << d.Observed << L",\"reserved\":" << d.Reserved
+            << L",\"candidates\":" << d.Candidates << L",\"cid_table\":" << d.CidPids
+            << L",\"resolved_hint\":" << d.HintPids << L",\"cid_and_hint\":" << d.Both;
+        json << L",\"bits\":[\"kernel\",\"spi\",\"toolhelp\",\"cid_table\",\"handle_owner\",\"resolved_hint\"]";
+        const auto writeCounts = [&](const auto& counts)
+        {
+            json << L"[";
+            for (size_t index = 0; index < counts.size(); ++index)
+            {
+                if (index)
+                {
+                    json << L",";
+                }
+                json << counts[index];
+            }
+            json << L"]";
+        };
+        json << L",\"eligible_by_mask\":";
+        writeCounts(d.EligibleByMask);
+        json << L",\"reserved_by_mask\":";
+        writeCounts(d.ReservedByMask);
+    }
+    json << L"}";
+    return json.str();
+}
+
 std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool readRanges)
 {
     std::wstringstream json;
@@ -536,11 +577,17 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool 
             }
         }
     }
+    if (!result.SingleRecord)
+    {
+        json << L",\"discovery\":" << BuildHiddenProcessDiscoveryJson(result.Discovery);
+    }
+    json << L",\"source_count_scope\":\"" << (result.SingleRecord ? L"record" : L"batch") << L"\"";
     json << L",\"kernel_list\":" << result.KernelListCount;
     json << L",\"spi\":" << result.SystemProcessInfoCount;
     json << L",\"toolhelp\":" << result.ToolhelpCount;
     json << L",\"handle_owners\":" << result.HandleOwnerCount;
-    json << L",\"cid_table\":" << result.CidTableCount;
+    json << L",\"cid_table\":" << result.Discovery.CidPids;
+    json << L",\"resolved_hint\":" << result.Discovery.HintPids;
     json << L",\"suspicious\":" << result.SuspiciousCount;
     json << L",\"unverified\":" << result.UnverifiedCount;
     json << L",\"reconciled\":" << result.ReconciledCount;
@@ -641,6 +688,7 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool 
         json << L",\"toolhelp\":" << (record.InToolhelp ? L"true" : L"false");
         json << L",\"handle_owner\":" << (record.InHandleOwners ? L"true" : L"false");
         json << L",\"cid_table\":" << (record.InCidTable ? L"true" : L"false");
+        json << L",\"resolved_hint\":" << (record.ResolvedHint ? L"true" : L"false");
         json << L",\"auxiliary\":" << (record.Auxiliary ? L"true" : L"false");
         json << L",\"terminating\":" << (record.Terminating ? L"true" : L"false");
         json << L",\"has_active_threads\":" << (record.HasActiveThreads ? L"true" : L"false");
@@ -658,6 +706,8 @@ std::wstring BuildHiddenProcessJson(const HiddenProcessScanResult& result, bool 
             << L",\"cancelled\":" << (q.Cancelled ? L"true" : L"false")
             << L",\"source_changed\":" << (q.SourceChanged ? L"true" : L"false")
             << L",\"stable_lifetime\":" << (record.Decision.StableLifetime ? L"true" : L"false")
+            << L",\"lookup_only\":" << (record.Decision.Disposition == HiddenProcessDisposition::CrossViewDiscrepancy &&
+                !q.Views.Kernel && !q.Views.Spi && !q.Views.Toolhelp ? L"true" : L"false")
             << L",\"kernel_complete\":" << (q.KernelComplete ? L"true" : L"false")
             << L",\"spi_complete\":" << (q.SpiComplete ? L"true" : L"false")
             << L",\"toolhelp_complete\":" << (q.ToolhelpComplete ? L"true" : L"false")
@@ -688,5 +738,14 @@ std::wstring BuildHiddenProcessEventJson(const HiddenProcessScanResult& batch, c
     scoped.ComparisonStartedMs = batch.ComparisonStartedMs;
     scoped.ComparisonFinishedMs = batch.ComparisonFinishedMs;
     AddHiddenProcessDecision(scoped, record);
+    if (!scoped.Records.empty())
+    {
+        scoped.KernelListCount = record.InKernelList ? 1 : 0;
+        scoped.SystemProcessInfoCount = record.InSystemProcessInfo ? 1 : 0;
+        scoped.ToolhelpCount = record.InToolhelp ? 1 : 0;
+        scoped.HandleOwnerCount = record.InHandleOwners ? 1 : 0;
+        scoped.Discovery.CidPids = record.InCidTable ? 1 : 0;
+        scoped.Discovery.HintPids = record.ResolvedHint ? 1 : 0;
+    }
     return BuildHiddenProcessJson(scoped);
 }

@@ -512,44 +512,21 @@ bool HiddenProcessScanner::Scan(HiddenProcessScanResult* result,
         {
             result->Warnings.push_back(L"CID discovery was incomplete: " + warning);
         }
-        for (uint32_t pid : cidPids)
-        {
-            auto& view = views[pid];
-            view.ProcessId = pid;
-            view.InCidTable = true;
-        }
         reader.Enter(ProcessReadPhase::Hint);
-        for (uint32_t pid : extraCandidatePids)
+        auto& discovery = result->Discovery;
+        const auto nowMs = []()
         {
-            if (reader.Stopped()) { break; }
-            if (pid <= 4) { continue; }
-            uint64_t object = 0;
-            const bool resolved = hints ? hints->Resolve(reader, pid, &object, GetTickCount64()) :
-                reader.Resolve(pid, &object);
-            if (resolved)
-            {
-                auto& view = views[pid];
-                view.ProcessId = pid;
-                view.InCidTable = true;
-                if (view.Eprocess == 0)
-                {
-                    view.Eprocess = object;
-                }
-            }
-        }
-        std::vector<HiddenProcessRecord*> candidates;
-        for (auto& item : views)
-        {
-            auto& view = item.second;
-            result->CidTableCount += view.InCidTable ? 1 : 0;
-            if (IsHiddenProcessCandidate(view.ProcessId, view.Discovery()))
-            {
-                candidates.push_back(&view);
-            }
-        }
+            return GetTickCount64();
+        };
+        const auto candidates = SelectHiddenProcessCandidates(views, cidPids, extraCandidatePids,
+            reader, hints, nowMs, discovery);
+        discovery.KernelComplete = kernel.Complete;
+        discovery.SpiComplete = spiOk;
+        discovery.ToolhelpComplete = toolhelpOk;
+        discovery.HandlesComplete = handlesOk;
+        discovery.CidComplete = cidComplete;
 
-        result->InventoryComplete = kernel.Complete && spiOk && toolhelpOk && cidComplete &&
-            handlesOk && !reads->Refused && !reads->Budget.Check();
+        result->InventoryComplete = discovery.InventoriesComplete() && !reads->Refused && !reader.Stopped();
         result->CoverageComplete = result->InventoryComplete;
         // Discovery is only a PID-based hint. Bind fresh observations to a
         // sampled lifetime before drawing any absence conclusion.

@@ -37598,3 +37598,93 @@ receipts of the range probe are not part of the v1 image recipe.
 The tests did not exercise a live LA57 system, an OS-loaded HIGHLOW image,
 a WOW64 target, another CPU architecture, production signing or a hardware
 physical-width measurement. The results do not qualify unlisted readers.
+
+## Process discovery membership on 2026-12-29
+
+The parent was `a3902bf9`. Direct CID output and resolved extra PIDs
+formerly set the same bit, including when the CID collector had no
+published entries. [Selection](ARCHITECTURE.md#process-discovery-membership)
+now retains the two sources, their overlap, input counts and the
+distribution of unique PIDs. The [operator checks](COMMAND_REFERENCE.md#process-discovery-counts)
+apply to reports with the new summary. Older data cannot be split retroactively.
+
+### Device-free controls
+
+`tools/validate-hidden-process.ps1` passed 455 policy and 1,548 scheduler
+controls. All 64 membership patterns preserved the preceding nomination
+rule. The [independent check](../tools/test-process-discovery.py) reconstructed
+five synthetic batches and one skipped scan. It rejected 937 corruptions
+including count types, flipped sources, per-event totals and histogram
+edits. Controls included all nonempty combinations, reserved PIDs, a
+repeated lookup returning another object, a duplicate CID, a failed
+lookup, partial CID data, a stopped suffix despite all five collectors
+finishing, and a measured empty result. The first run of the existing gap
+oracle rejected the new qualification field. Its exact comparison now
+requires `lookup_only=false` for reconciled samples and all gap cases
+passed again. Tight fault fixtures still had an unobserved candidate.
+The default invocation isolates all three Python checks from environment
+options that could suppress their assertions.
+
+The final x64 Release controller passed `--self-test all`, including 581
+console checks, 114 timeline checks, 127 image read checks and 3,112 command
+checks. Its local record-events fixture passed all 12 trials and 27,250
+replay checks. The KMON serialization check exercised the aggregate on a
+suppressed event. This was a synthetic KMON feed.
+
+### Elevated symbol startup comparison
+
+With the previous worker launch mode the first temporary service started,
+but the probe failed at the first type lookup before opening the device.
+The service was stopped and removed. Without a service, the product
+generated the same `_KPROCESS` schema under the ordinary token and timed
+out after 60 seconds under elevation. A test client suppressing error
+dialogs returned worker exit `0xc0000142` under elevation. Two isolated
+test builds using identical client source changed only `CREATE_NO_WINDOW`
+to `DETACHED_PROCESS` in the worker creation flags. Both worked under the
+ordinary token. The first failed with the same exit under elevation and
+the second returned a byte-identical schema. The restricted token,
+private desktop, job, read-only handles and output validation were in
+force. This comparison identifies a working test configuration. It does
+not establish the Windows internal cause or fix the shipping launcher.
+
+### Local device and actual host inventories
+
+Windows 11 x64 build 28000.3782, VBS and memory integrity active, local
+test signing, extended ABI 17 driver from the
+[translation check](#native-translation-read-status-on-2026-12-29).
+Before the run the helper checked the image and local matching PDB,
+DIA provider, runtime files, signer and device session. Both successful
+runs used a private test executable linked to the controller's actual
+`HiddenProcessScanner::Scan`, reader, collector, policy and scheduler
+objects with the experimental detached *parser* launcher above. These
+were real device scans with a test launcher. The stock elevated CLI had
+not yet passed this path. The test did not run an interactive monitor.
+No process names or process memory were needed in the saved aggregates.
+
+Each run first supplied a deliberately aged scheduling input of 10,001 ms.
+It produced a deadline, zero charged calls and `measured=false`. Three
+normal scans followed, with no extra inputs, direct extra input, then the
+hint owner path. The latter two each supplied PIDs 0 and 4, the running
+probe twice, and its exited child once with the process handle retained.
+The harness compared the accepted lookup receipts with its owned inputs.
+A separate check recomputed membership, source totals, candidate selection,
+calls and charged bytes from the summaries. Totals below sum scan positions.
+
+| Build and interval (UTC) | Observed PID positions | Candidates | Attempted | Deferred | Unverified | Execution ms |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Initial, 08:38:06 to 08:38:14 | 910 | 48 | 48 | 0 | 0 | 1,688 / 656 / 672 |
+| Final, 08:42:52 to 08:43:22 | 926 | 46 | 31 | 15 | 16 | 18,891 / 2,719 / 984 |
+
+On each of the four extra-input scans all three eligible lookups were
+submitted and accepted. They contributed two unique PIDs and zero direct
+CID entries. The final build reported the owned child as `terminating`
+in both comparisons. Neither lookup success nor a PID coincidence
+establishes a live process. The naturally late scan deferred all 15
+candidates. Its elapsed time exceeded the cooperative 10-second limit.
+Concurrent build load varied, and no single cause of that overrun was
+established. The other five scans hit the 131,071-call supplement limit
+during handle-owner work. All six reported incomplete handle and CID
+sources and false coverage, including scans with zero unverified records.
+Each service was stopped, deleted and absent on recheck. No test child
+remained. Complete supplementary discovery, bounded deployment latency,
+ordinary elevated product startup and production signing remained open.

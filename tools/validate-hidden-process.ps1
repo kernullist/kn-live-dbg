@@ -33,10 +33,15 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "hidden-process controls failed: $LASTEXITCODE"
 }
-& python (Join-Path $PSScriptRoot 'test-hidden-process-report.py') --exe $exe
+& python -I -B (Join-Path $PSScriptRoot 'test-hidden-process-report.py') --exe $exe
 if ($LASTEXITCODE -ne 0)
 {
     throw "hidden-process JSON oracle failed: $LASTEXITCODE"
+}
+& python -I -B (Join-Path $PSScriptRoot 'test-process-discovery.py') --exe $exe
+if ($LASTEXITCODE -ne 0)
+{
+    throw "process discovery controls failed: $LASTEXITCODE"
 }
 & python -I -B (Join-Path $PSScriptRoot 'test-candidate-gaps.py') --exe $exe
 if ($LASTEXITCODE -ne 0)

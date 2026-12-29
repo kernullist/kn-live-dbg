@@ -9871,6 +9871,37 @@ which does not measure successful revisits. Remaining candidates stay unverified
 zero suspicious records with incomplete coverage is not a clean bill of health.
 The report contains private process evidence and must not be committed.
 
+<a id="process-discovery-counts"></a>
+
+**How to reconcile the discovery counts**
+
+On development main, use `discovery` in the full `!hiddenproc` or
+`hiddenproc.list` report. In KMON parse `discovery_json` beside
+`process_reads_json` in `coverage.process_reads`. Join only within the
+same scan. A candidate event has `source_count_scope=record` and includes
+its own membership counts. Its scheduling totals still describe the
+parent batch. The event omits the two batch histograms.
+
+1. Check `measured`. If false, the legacy zero counters convey no inventory
+   measurement. Otherwise inspect `complete` and the associated inventory
+   receipts for partial returns, missing sources or stopped work.
+2. Add `reserved_by_mask` and `eligible_by_mask` over all bins to recover
+   `observed`. The first counts PIDs 0 through 4. Apply the
+   [selection rule](ARCHITECTURE.md#process-discovery-membership) to the
+   second. Compare the sum to `scheduling.candidates` and the record count.
+3. Bit 3 denotes a published CID entry. Bit 5 denotes an accepted extra
+   lookup. The union is `cid_table + resolved_hint - cid_and_hint`.
+   Identical PIDs across sources need not refer to one lifetime.
+4. In `hint_inputs` check that `offered` equals `filtered + accepted +
+   unresolved + unvisited`. The terms count inputs including duplicates.
+   Filtered entries have PID at most four. Unresolved calls include local
+   refusals. Use lookup receipts to determine actual device submissions.
+   The unvisited suffix received no lookup. Creation-notification totals
+   are separate. The ordinary CLI supplies no extra PIDs.
+
+Older reports can include successful extra lookups in `cid_table`.
+Do not infer separate source counts for those files.
+
 <a id="process-scan-limits"></a>
 
 **How to check why a process scan stopped**
