@@ -101,6 +101,7 @@ RuntimeCapabilityProbe ProbeRuntimeCapabilities()
             {
                 probe.NativeVirtualAddressBits = device.AddressSpace().VirtualAddressBits;
                 probe.NativeReadObservationSupported = device.HasReadObservationContract();
+                probe.NativeTranslationObservationSupported = device.HasTranslationObservationContract();
                 DriverSessionStatus status{};
                 probe.NativeSessionPassed = device.QuerySessionStatus(&status, &probe.NativeReason);
             }

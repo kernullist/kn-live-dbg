@@ -38,12 +38,13 @@ namespace native_connection_tests
     {
         DWORD error = ERROR_SUCCESS;
         return device.Close(error) && !error && !device.IsOpen() && !device.AddressSpace().Valid() &&
-            !device.HasReadObservationContract();
+            !device.HasReadObservationContract() && !device.HasTranslationObservationContract();
     }
 
     inline bool MatchesDataPermissions(const NativeTranslationObservation& reply)
     {
         return reply.Attempted && reply.Succeeded && reply.Accepted && reply.AllUser &&
+            (!reply.ObservationRequested || (reply.WalkStatus == 0u && reply.ReadCount == reply.Levels)) &&
             reply.AnyNx && reply.AllWritable && reply.PageSize == PageBytes && reply.Translated == 1;
     }
 
@@ -102,6 +103,7 @@ namespace native_connection_tests
     inline bool Exercise(DeviceClient& device, uint64_t base, std::ostringstream& report)
     {
         const uint64_t epoch = device.ObservationEpoch();
+        const bool detailed = device.HasTranslationObservationContract();
         const auto review = device.CaptureSession();
         const auto levels = device.AddressSpace().VirtualAddressBits == 57 ? 5u : 4u;
         unsigned queued = 0;
@@ -161,9 +163,14 @@ namespace native_connection_tests
         scan(resumed, false, false);
         ImagePermissionObservations stopped(next, 0, false);
         scan(stopped, false, true);
+        const auto& absent = resumed.Pages[1].Reply;
+        const bool missing = detailed ?
+            absent.ObservationRequested && absent.Succeeded && !absent.Win32 &&
+                absent.Returned == sizeof(KNDBG_TRANSLATE_OBSERVATION_RESPONSE) &&
+                absent.WalkStatus == 0xc0000005u && absent.ReadCount == levels :
+            !absent.ObservationRequested && !absent.Succeeded && absent.Win32 == ERROR_NOACCESS && !absent.Returned;
         if (queued || !resumed.CycleFinished || resumed.Checked != 2 || !resumed.Pages[0].Used ||
-            resumed.Failed != 1 || !resumed.Pages[1].Reply.Attempted || resumed.Pages[1].Reply.Succeeded ||
-            resumed.Pages[1].Reply.Win32 != ERROR_NOACCESS || resumed.Pages[1].Reply.Returned != 0 ||
+            resumed.Failed != 1 || !absent.Attempted || absent.Accepted || !missing ||
             stopped.Checked != 1 || stopped.Cursor ||
             !MatchesDataPermissions(stopped.Pages[0].Reply) || stopped.Pages[0].Used)
         {
@@ -175,7 +182,7 @@ namespace native_connection_tests
         unsigned overlap = 0;
         for (unsigned i = 0; i < RaceCount; ++i)
         {
-            if (!RaceClose(device, base, rounds[i]) ||
+            if (!RaceClose(device, base, rounds[i]) || device.HasTranslationObservationContract() != detailed ||
                 device.AddressSpace().VirtualAddressBits != (levels == 5 ? 57 : 48))
             {
                 std::cerr << "Close and translation race failed at round " << i << "\n";
@@ -189,7 +196,7 @@ namespace native_connection_tests
             std::cerr << "Final close failed\n";
             return false;
         }
-        report << "{\"schema\":\"kn.native_connection_test.v1\",\"levels\":" << levels
+        report << "{\"schema\":\"kn.native_connection_test." << (detailed ? "v2" : "v1") << "\",\"levels\":" << levels
             << ",\"rounds\":" << RaceCount << ",\"completed\":" << completed
             << ",\"closed_before_submission\":" << RaceCount - completed << ",\"call_intervals_overlap\":" << overlap
             << ",\"trials\":[";

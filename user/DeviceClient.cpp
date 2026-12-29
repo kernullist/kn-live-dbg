@@ -365,6 +365,11 @@ bool DeviceClient::HasReadObservationContract() const
     return (versionFlags_.load() & KNDBG_VERSION_FLAG_READ_OBSERVATION) != 0;
 }
 
+bool DeviceClient::HasTranslationObservationContract() const
+{
+    return (versionFlags_.load() & KNDBG_VERSION_FLAG_TRANSLATION_OBSERVATION) != 0;
+}
+
 NativeReadObservation DeviceClient::ReadObservation(KNDBG_OBSERVATION_READ_REQUEST request, std::wstring* error)
 {
     // Pin the negotiated contract and handle through the synchronous call.
@@ -1249,13 +1254,14 @@ bool DeviceClient::TranslateVirtual(
 {
     std::lock_guard<std::mutex> connection(managedCallbackMutex_);
     NativeTranslationObservation local;
+    const auto flags = versionFlags_.load();
     return ObserveNativeTranslation(directoryTableBase, virtualAddress, length, info, error,
         observation ? *observation : local, expectedEpoch, ObservationEpoch(),
-        (versionFlags_.load() & KNDBG_VERSION_FLAG_DEFAULT_WRITE_DENIED) != 0, AddressSpace(),
+        (flags & KNDBG_VERSION_FLAG_DEFAULT_WRITE_DENIED) != 0, AddressSpace(),
         [&](DWORD code, void* buffer, DWORD input, DWORD output, DWORD* returned, DWORD* status)
         {
             return Ioctl(code, buffer, input, output, returned, error, status, true);
-        });
+        }, observation && (flags & KNDBG_VERSION_FLAG_TRANSLATION_OBSERVATION));
 }
 
 bool DeviceClient::FlushVirtual(uint64_t virtualAddress, uint32_t length, std::wstring* error)

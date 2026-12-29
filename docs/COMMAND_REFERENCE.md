@@ -807,11 +807,12 @@ operation/receipt IDs, source/range provenance and shared budget denominators.
 `recording_complete` means every attempted read has a completed receipt, including
 failed reads; it does not mean the target was fully read or validated. It is
 private `kn.read_set.v1` evidence, and its caller-declared target labels are not
-an authenticated target identity. `native_read_observation_contract` is null
-before successful ABI qualification, otherwise the advertised optional read
-feature flag. It does not qualify a native sample. Selected native sources use
-the versioned status transport; existing direct collectors and native typed translation
-remain separate integration work.
+an authenticated target identity. `native_read_observation_contract` and
+`native_translation_observation_contract` are null until ABI qualification.
+After qualification they report the advertised optional read and
+[translation](ARCHITECTURE.md#native-translation-read-status) features.
+The probe makes no native sample claim. Other direct collectors still
+need separate integration.
 
 Saved KMON evidence can also be investigated without elevation, driver loading,
 or symbols: `KnLiveDbg.exe --offline !kmon evidence <directory> /json`,
@@ -9929,8 +9930,10 @@ have a null `collector_succeeded`. Check `stopped` and `reason`.
 
 On development main, find `coverage.image_permissions` in private KMON
 events. Decode the evidence string `image_permission_queries_json` once.
-Process scans with a second lookup use `kn.image_permission_queries.v2`,
-including early stops. Current-root scans and older process reports use
+Scans that request a detailed walk use `kn.image_permission_queries.v3`.
+Without such a request, process scans with the recheck policy use
+`kn.image_permission_queries.v2`, including early stops. Current-root
+scans without the extension and older process reports use
 `kn.image_permission_queries.v1`. The [scan](ARCHITECTURE.md#kmon-image-permission-observations)
 reports relative offsets and Windows uptime in milliseconds. Page IDs
 start at one within each operation. Do not join events across sessions
@@ -9939,7 +9942,7 @@ on the operation ID alone.
 * Check `root_source`, `connection_epoch`, `lookup`, `creation_read` and
   `stopped` first. A partial creation read cannot qualify the process.
   `current_per_call` uses no process lookup.
-* In v2, inspect each page's `process_recheck`. A null value means
+* In v2 and process-root v3 reports inspect each page's `process_recheck`. A null value means
   there was no follow-up check. `object_changed` or `root_changed` stops
   before another creation read. The lookup and creation receipts keep
   their own status domains. Even `matched` can precede a late cancellation
@@ -9963,10 +9966,31 @@ on the operation ID alone.
   can reach a work limit exactly at the end and detect the wrap on its
   next visit. Paging attributes alone cannot show that code ran.
 
+For v3, a successful transport delivers a receipt. Check
+`walk_receipt_requested` and `walk_receipt` on each page. A null receipt
+means the client lacks a usable status record. A valid record can still
+have no entries if the operation failed before reading. The slice flag
+`entry_read_status_available` requires at least one reported read for
+every checked page and at least one checked page.
+
+| Inside `walk_receipt` | Interpretation |
+| --- | --- |
+| `status_domain`, `walk_status` | NTSTATUS domain and unsigned result of the original translation |
+| `paging_levels` | Depth reported by the driver for this invocation |
+| `entry_reads` | Ordered prefix of levels, ending at the leaf or the failure |
+| `level`, `copy_attempted` | Entry level and whether the driver reached the copy routine |
+| `ntstatus`, `requested_bytes`, `transferred_bytes` | Raw read status and byte counts for that entry |
+
+For example, a [reserved page](VALIDATION.md#native-translation-read-status-on-2026-12-29)
+had four complete eight-byte reads and `walk_status=3221225477`
+(`0xC0000005`). It had no usable mapping. A valid list of reads cannot
+override a rejected reply or a withheld decision.
+
 The [fixture checks](VALIDATION.md#image-permission-reports-on-2026-12-29)
 exercise this report without inspecting host mappings. The
 [optional device check](MANUAL_TEST_CHECKLIST.md#native-connection-lab)
-wraps three scans in a private `kn.native_connection_test.v1` document.
+wraps three scans in a private `kn.native_connection_test.v1` document
+on the original contract or `kn.native_connection_test.v2` with detailed walks.
 The `trials` array records independent close attempts. A false `completed`
 marks a local refusal before submission. An `overlap` records intersecting
 caller intervals. One can occur without the other.

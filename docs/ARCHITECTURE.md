@@ -44,8 +44,9 @@ unprobed, and no result grants a validated OS/CPU/security-state combination.
 Handles close before publication; this is a timestamped observation, not a lease
 for subsequent commands. The connection/status queries used by this probe do
 not expose raw NTSTATUS; it preserves their explanation without inventing one.
-`native_read_observation_contract` reports the optional read feature flag only
-after a valid version reply; it does not perform or validate a native read.
+`native_read_observation_contract` and `native_translation_observation_contract`
+report separate optional flags after a valid version reply. Neither flag
+proves that a native read or an address translation succeeded.
 Runtime reports contain
 identity/address evidence and are rejected by the public-content scanner.
 
@@ -3366,7 +3367,7 @@ kernel image uses the current root for each request. An unavailable layout,
 failed lookup, missing creation time or identity conflict stops the slice.
 
 The [ABI 17 decoder](../user/NativeTranslationObservation.h) checks the
-152-byte reply against the 32-byte request, negotiated address width,
+152-byte mapping against the original query, negotiated address width,
 reported root, page extent, flags, entry locations and final physical
 offset and frame. Failed calls preserve the transport error and length
 without interpreting the buffer. Rejected replies leave the caller's
@@ -3390,7 +3391,8 @@ keeps the result, withholds that page and restores the cursor to its RVA.
 It applies the same rule to an incomplete or conflicting process check.
 Earlier decisions remain in the [slice report](COMMAND_REFERENCE.md#image-permission-queries).
 An ordinary failed translation advances the cursor. Each call describes a
-single reply. The driver exposes no individual entry status here.
+single reply. A negotiated [translation receipt](#native-translation-read-status)
+can also preserve the status of each entry read in that call.
 Matching process roots at the observation points cannot exclude a change
 and restoration in between. Entry stability, effective CPU access and
 execution remain unknown. The
@@ -3401,6 +3403,44 @@ It replaces the connection after a successful call, checks the stale
 session token and resumes on the new epoch. The test races close with
 translation separately. Caller intervals include time waiting on the
 client mutex. They cannot establish overlap inside the driver.
+
+### Native translation read status
+
+The optional ABI 17 `KNDBG_VERSION_FLAG_TRANSLATION_OBSERVATION` bit
+advertises [one additional request shape](../shared/KnLiveDbgIoctl.h)
+on the existing read-access `IOCTL_KNDBG_TRANSLATE_VIRTUAL`. The
+[client](../user/DeviceClient.cpp) selects it under the connection lock
+only for callers requesting an observation on a supporting connection.
+All other calls retain the 32-byte request and 152-byte reply. A failed
+or malformed detailed call never triggers a second translation.
+
+The [driver](../driver/Driver.cpp) captures the 48-byte versioned input
+before clearing output because the
+[buffered request and reply share storage](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/buffer-descriptions-for-i-o-control-codes).
+The [shared layout checks](../shared/KnLiveDbgTranslationObservation.h)
+fix the size, offsets and maximum of five read rows. The 312-byte reply
+echoes the request, including the client-supplied epoch. This checks
+correlation without authenticating the client or the target. A transport
+error leaves the operation status unknown.
+
+For a delivered reply, the walk result and each entry read have distinct
+NTSTATUS values. Each row records the level, whether the copy was attempted,
+the original status and the reported transfer count before exact-length
+handling. [MmCopyMemory](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/nf-ntddk-mmcopymemory)
+reports bytes transferred even when the copy fails. A complete entry read
+can still expose an absent or invalid entry. A short successful copy
+ends the walk with partial-copy status. A rejected start can have no rows.
+Failure clears the entire mapping, including intermediate addresses and
+values. The new metadata contains no additional memory payload.
+
+The decoder checks the echo, status domain, starting conditions, descending
+level order and zeroed unused slots. A short or failed read must be last
+and explain the walk result. Successful mappings also require the count
+for the actual leaf size and the existing mapping checks. A valid receipt
+can survive a rejected mapping. The [permission report](COMMAND_REFERENCE.md#image-permission-queries)
+omits raw addresses and values. The
+[device and compatibility trials](VALIDATION.md#native-translation-read-status-on-2026-12-29)
+cover the original and detailed shapes.
 
 ## Native read status transport
 

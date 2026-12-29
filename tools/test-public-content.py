@@ -1663,6 +1663,20 @@ class PublicContentTests(unittest.TestCase):
             for note in (envelope["schema"], json.dumps(dict(result="matched", creation_read=None))):
                 self.assertEqual(AUDIT.inspect("notes.txt", note.encode(encoding)), [])
 
+    def test_private_translation_metadata(self):
+        read = dict(level=3, copy_attempted=True, ntstatus=0, requested_bytes=8, transferred_bytes=8)
+        receipt = dict(status_domain="ntstatus", walk_status=0, paging_levels=4, entry_reads=[read])
+        page = dict(walk_receipt_requested=True, walk_receipt=receipt)
+        bundle = dict(schema="kn.image_permission_queries.v3", pages=[page])
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            for content in (read, [read], receipt, page, bundle, dict(walk_receipt=None),
+                            dict(schema="kn.native_connection_test.v2")):
+                text = json.dumps(content, indent=2)
+                for fragment in (text, text[:-1]):
+                    findings = AUDIT.inspect("copy.txt", fragment.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {f["rule"] for f in findings})
+            self.assertFalse(AUDIT.inspect("note.txt", json.dumps(dict(level=1, ntstatus=0)).encode(encoding)))
+
     def test_connection_reports_stay_private_without_slices(self):
         record = dict(schema="kn.native_connection_test.v1", levels=4, rounds=16)
         totals = dict(closed_before_submission=1, call_intervals_overlap=15)

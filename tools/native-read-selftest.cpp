@@ -140,9 +140,19 @@ int main(int argc, char** argv)
     }
     const bool permissionJson = argc == 2 && std::string(argv[1]) == "--permission-json";
     const bool rootJson = argc == 2 && std::string(argv[1]) == "--permission-root-json";
-    if (argc != 1 && !permissionJson && !rootJson)
+    const bool walkJson = argc == 2 && std::string(argv[1]) == "--translation-observation-json";
+    if (argc != 1 && !permissionJson && !rootJson && !walkJson)
     {
         return 2;
+    }
+    if (argc == 1 || walkJson)
+    {
+        TranslationObservationSelfTest(walkJson);
+        if (walkJson)
+        {
+            std::cerr << "translation observation controls: " << Checks << " checks, " << Failures << " failures\n";
+            return Failures == 0 ? 0 : 1;
+        }
     }
     if (!permissionJson)
     {

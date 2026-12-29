@@ -2,12 +2,14 @@
 
 #include "DeviceClient.h"
 #include "../shared/KnLiveDbgPaging.h"
+#include "../shared/KnLiveDbgTranslationObservation.h"
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <optional>
 
-// Evidence from a single ABI 17 control call. The driver does not expose
-// per-entry read statuses, an atomic snapshot or a revalidated mapping.
+// Evidence from a single ABI 17 control call. Transport, walk status and
+// publication are independent. The walk is not an atomic snapshot.
 struct NativeTranslationObservation
 {
     uint64_t Epoch = 0;
@@ -26,9 +28,93 @@ struct NativeTranslationObservation
     bool AllUser = false;
     bool AllWritable = false;
     bool AnyNx = false;
+    bool ObservationRequested = false;
+    std::optional<uint32_t> WalkStatus;
+    uint32_t WalkLevels = 0;
+    uint32_t ReadCount = 0;
+    std::array<KNDBG_TRANSLATE_ENTRY_READ, KNDBG_TRANSLATE_MAX_ENTRY_READS> Reads{};
 };
 
-static_assert(sizeof(KNDBG_TRANSLATE_VIRTUAL_REQUEST) == 32 && sizeof(KNDBG_TRANSLATE_VIRTUAL_RESPONSE) == 152);
+// Only trust a complete echo and a consecutive prefix of attempted levels.
+// Never infer the status of an unread entry or another walk.
+inline const wchar_t* ValidateNativeTranslationObservation(const KNDBG_TRANSLATE_OBSERVATION_REQUEST& q,
+    const KNDBG_TRANSLATE_OBSERVATION_RESPONSE& r, const AddressSpaceDescriptor& space,
+    NativeTranslationObservation& receipt)
+{
+    constexpr uint32_t accessViolation = 0xc0000005u;
+    constexpr uint32_t invalidParameter = 0xc000000du;
+    constexpr uint32_t partialCopy = 0x8000000du;
+    constexpr uint64_t frameMask = 0x000ffffffffff000ull;
+    const uint32_t levels = space.VirtualAddressBits == 57 ? 5u : 4u;
+    if (!KnDbgTranslationObservationRequestValid(q) || r.Size != sizeof(r) ||
+        r.Version != KNDBG_TRANSLATE_OBSERVATION_VERSION || r.DriverAbi != KNDBG_ABI_VERSION ||
+        r.StatusDomain != KNDBG_STATUS_DOMAIN_NTSTATUS || r.Reserved ||
+        std::memcmp(&r.Request, &q, sizeof(q)) != 0)
+    {
+        return L"translation_observation_header";
+    }
+    if (!space.Valid() || r.PagingLevels != levels || r.ReadCount > levels)
+    {
+        return L"translation_observation_levels";
+    }
+    const uint32_t initialFailure = !space.Canonical(q.Query.VirtualAddress) ? accessViolation :
+        q.Query.DirectoryTableBase && !(q.Query.DirectoryTableBase & frameMask) ? invalidParameter : 0;
+    if (initialFailure ? r.ReadCount != 0 || r.RawStatus != initialFailure : !r.ReadCount)
+    {
+        return L"translation_observation_start";
+    }
+    bool stopped = false;
+    for (uint32_t i = 0; i < KNDBG_TRANSLATE_MAX_ENTRY_READS; ++i)
+    {
+        const auto& row = r.Reads[i];
+        if (i >= r.ReadCount)
+        {
+            if (row.Level || row.CopyAttempted || row.RawStatus || row.Transferred)
+            {
+                return L"translation_unused_read";
+            }
+            continue;
+        }
+        if (row.Level != levels - i || row.CopyAttempted > 1 || row.Transferred > sizeof(uint64_t) ||
+            (!row.CopyAttempted && (row.Transferred || row.RawStatus != invalidParameter)) ||
+            (row.RawStatus && !(row.RawStatus & 0x80000000u)))
+        {
+            return L"translation_entry_read";
+        }
+        if (row.RawStatus || row.Transferred != sizeof(uint64_t))
+        {
+            const auto failure = row.RawStatus ? row.RawStatus : partialCopy;
+            if (i + 1 != r.ReadCount || r.RawStatus != failure)
+            {
+                return L"translation_read_status";
+            }
+            stopped = true;
+        }
+    }
+    if (r.RawStatus)
+    {
+        const KNDBG_TRANSLATE_VIRTUAL_RESPONSE empty{};
+        if ((!initialFailure && !stopped && r.RawStatus != accessViolation) ||
+            std::memcmp(&r.Translation, &empty, sizeof(empty)) != 0)
+        {
+            return L"translation_failure_payload";
+        }
+    }
+    else
+    {
+        const auto leaf = r.Translation.PageSize == (1ull << 30) ? 3u :
+            r.Translation.PageSize == (1ull << 21) ? 2u : 1u;
+        if (r.ReadCount != levels - leaf + 1)
+        {
+            return L"translation_read_count";
+        }
+    }
+    receipt.WalkStatus = r.RawStatus;
+    receipt.WalkLevels = levels;
+    receipt.ReadCount = r.ReadCount;
+    std::copy_n(r.Reads, r.ReadCount, receipt.Reads.begin());
+    return nullptr;
+}
 
 // Check only the supplied reply. Never issue a second walk to explain the
 // first one. A rejected reply must leave the caller's prior output intact.
@@ -112,7 +198,7 @@ inline const wchar_t* ValidateNativeTranslationReply(const KNDBG_TRANSLATE_VIRTU
 template<class Send>
 bool ObserveNativeTranslation(uint64_t root, uint64_t address, uint32_t length, PhysicalTranslationInfo* info,
     std::wstring* error, NativeTranslationObservation& receipt, uint64_t expectedEpoch, uint64_t epoch,
-    bool qualified, const AddressSpaceDescriptor& space, Send send)
+    bool qualified, const AddressSpaceDescriptor& space, Send send, bool detailed = false)
 {
     receipt = {};
     receipt.Epoch = epoch;
@@ -140,27 +226,52 @@ bool ObserveNativeTranslation(uint64_t root, uint64_t address, uint32_t length, 
     {
         return reject(L"translation_unqualified", L"Translation source is not qualified");
     }
-    KNDBG_TRANSLATE_VIRTUAL_REQUEST request{};
-    request.Size = sizeof(request);
+    KNDBG_TRANSLATE_OBSERVATION_REQUEST envelope{};
+    auto& request = envelope.Query;
+    request.Size = detailed ? sizeof(envelope) : sizeof(request);
+    request.Flags = detailed ? KNDBG_TRANSLATE_REQUEST_OBSERVATION : 0;
     request.DirectoryTableBase = root;
     request.VirtualAddress = address;
     request.Length = length;
-    KNDBG_TRANSLATE_VIRTUAL_RESPONSE reply{};
-    std::memcpy(&reply, &request, sizeof(request));
+    envelope.Version = KNDBG_TRANSLATE_OBSERVATION_VERSION;
+    envelope.SourceEpoch = epoch;
+    KNDBG_TRANSLATE_OBSERVATION_RESPONSE observation{};
+    auto& reply = observation.Translation;
+    void* buffer = detailed ? static_cast<void*>(&observation) : static_cast<void*>(&reply);
+    const DWORD output = detailed ? sizeof(observation) : sizeof(reply);
+    std::memcpy(buffer, &envelope, request.Size);
     receipt.Attempted = true;
-    receipt.Succeeded = send(IOCTL_KNDBG_TRANSLATE_VIRTUAL, &reply, sizeof(request), sizeof(reply),
+    receipt.ObservationRequested = detailed;
+    receipt.Succeeded = send(IOCTL_KNDBG_TRANSLATE_VIRTUAL, buffer, request.Size, output,
         &receipt.Returned, &receipt.Win32);
-    if (!receipt.Succeeded) { return false; }
-    if (receipt.Returned < sizeof(reply))
+    if (!receipt.Succeeded)
     {
-        if (receipt.Returned >= sizeof(reply.Size)) { receipt.ReportedSize = reply.Size; }
+        return false;
+    }
+    if (receipt.Returned < output)
+    {
+        if (receipt.Returned >= sizeof(reply.Size))
+        {
+            receipt.ReportedSize = detailed ? observation.Size : reply.Size;
+        }
         return reject(L"translation_short", L"Short translation response");
     }
-    if (receipt.Returned != sizeof(reply) || receipt.Win32)
+    if (receipt.Returned != output || receipt.Win32)
     {
         return reject(L"translation_transport_conflict", L"Inconsistent translation transport");
     }
-    receipt.ReportedSize = reply.Size;
+    receipt.ReportedSize = detailed ? observation.Size : reply.Size;
+    if (detailed)
+    {
+        if (const auto* reason = ValidateNativeTranslationObservation(envelope, observation, space, receipt))
+        {
+            return reject(reason, L"Invalid translation observation");
+        }
+        if (observation.RawStatus)
+        {
+            return reject(L"translation_failed", L"Translation failed in the driver");
+        }
+    }
     if (const auto* reason = ValidateNativeTranslationReply(request, reply, space, receipt))
     {
         return reject(reason, L"Invalid translation response");

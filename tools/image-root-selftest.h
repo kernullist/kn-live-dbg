@@ -1,6 +1,7 @@
 #pragma once
 
 #include "image-permission-selftest.h"
+#include "translation-observation-selftest.h"
 
 namespace image_permission_tests
 {
@@ -11,7 +12,7 @@ namespace image_permission_tests
         BadStatus, Count
     };
 
-    inline void ExerciseRoot(Change change, bool emit)
+    inline void ExerciseRoot(Change change, bool emit, bool detailed = false)
     {
         const bool stable = change == Change::None;
         const bool second = change == Change::SecondRoot;
@@ -99,6 +100,11 @@ namespace image_permission_tests
             {
                 Check(root == 0x1000 && address == Base + 4096ull * translations, "bound-root-and-page");
                 Responder fake{Sample(false, 4096, false, translations++)};
+                if (detailed)
+                {
+                    const auto response = Walk(fake.Value);
+                    return DeliverWalk(response.Request, response, 4, reply);
+                }
                 return fake.Invoke(root, address, 1, 4, reply);
             }, [&](uint64_t address)
             {
@@ -138,4 +144,17 @@ inline void ImageRootSelfTest(bool emit)
     {
         image_permission_tests::ExerciseRoot(static_cast<Change>(i), emit);
     }
+}
+
+inline void TranslationObservationSelfTest(bool emit)
+{
+    using namespace image_permission_tests;
+    CheckWalkReplies();
+    for (const auto mode : {WalkCase::Status, WalkCase::Rejected, WalkCase::NoRead,
+        WalkCase::FiveLarge, WalkCase::FiveHuge})
+    {
+        WalkSlice(mode, emit);
+    }
+    ExerciseRoot(Change::None, emit, true);
+    ExerciseRoot(Change::Root, emit, true);
 }

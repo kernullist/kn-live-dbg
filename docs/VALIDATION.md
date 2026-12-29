@@ -37233,3 +37233,80 @@ The live wait times apply to this cadence and these children. Ordinary
 KMON discovery, a full active-list walk, CID and handle-owner inventory
 coverage, unknown or protected processes, sustained host pressure and
 deployment latency remain open. No general starvation bound follows.
+
+## Native translation read status on 2026-12-29
+
+### Simulation and compatibility checks
+
+[The default test](../tools/validate-native-read.ps1) passed 1,963
+C++ checks, including 1,320 on the optional translation contract.
+The independent reader checked 14 memory observations and 11 permission,
+14 root and seven detailed walk reports. It rejected 51, 20 and 25
+alterations of the three report groups. A separate traversal of the
+seven reports rejected 2,004 deletions, type substitutions and extra
+fields. The publication filter flagged 639 detached fragments in UTF-8
+and both UTF-16 byte orders. Its regression suite passed 179 tests.
+
+A private user-mode harness exercised the extracted buffered handler with
+a simulated walk over 21,797 length combinations and additional status
+controls. This covered overlapping input and output, truncation, the
+legacy response, zeroed mappings on failure and untouched tails. Review
+added invalid request headers, a masked-out root and conflicting failure
+records to the permanent controls. No extra walk is used to explain a
+failure. Five levels, 2 MiB and 1 GiB leaves, short copies and entry copy
+errors were simulated. The tests do not establish kernel memory safety.
+
+The x64 Release WDK build retained an existing C4245 warning. The rebuilt
+controller passed its full test including 581 console, 114 timeline and
+127 KMON image checks. The record run covered 12 trials, 27,237 replay
+checks and eight image controls. Capability tests covered 135 policy
+checks, 83 source contracts and 261 routes. The separate translation
+suite passed 65 checks on 13 observations. The candidate suite passed
+again. The earlier sanitizer limitation remains open.
+
+### Windows device trials
+
+The [connection lab](MANUAL_TEST_CHECKLIST.md#native-connection-lab)
+used the existing test-signing environment on this four-level x64 host
+with memory integrity running. The local WDK test certificate did not
+chain to a trusted production root. No trust or boot settings changed.
+The production capability probe reported null with no qualified device,
+false with the previous ABI 17 driver and true with the extension.
+
+| Probe | Test driver | Runs | Race attempts | Completed | Closed before submission | Caller intervals overlapping |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Previous | Extended | 2 | 32 | 32 | 0 | 18 |
+| Current | Previous | 2 | 32 | 32 | 0 | 32 |
+| Current | Extended | 5 | 80 | 79 | 1 | 77 |
+
+Offline checks of these nine private reports also passed. On the
+reserved page the original contract gave Win32 error 998 and no reply.
+All five detailed runs delivered 312 bytes with transport success, four
+successful eight-byte entry reads and final NTSTATUS `0xC0000005`.
+The mapping remained unusable. Caller overlap cannot establish parallel
+kernel execution. Separately the opt-in build-and-run script and then
+the final rebuilt probe with the live oracle each completed 15 of 16
+attempts with one pre-submission close, 16 overlaps and 29 rejected
+report alterations. After service cleanup the probe exited 1 with
+device error 2 and empty stdout.
+
+### Repeated owned image queries
+
+The same extended driver handled two runs per block in A-B-B-A order.
+A used the previous client and B the detailed client. Each client
+observed 260 normal four-page slices plus four cancellations and four
+reconnections. Each recorded 1,048 page responses and used 1,040.
+B retained all 4,192 original entry reads, each successful with eight
+bytes. A provided no entry status. Both withheld the eight interrupted
+pages. The target was the probe's own locked image. This did not
+exercise general KMON discovery.
+
+| Client | Median µs | p95 µs | p99 µs | Max µs | Median compact JSON bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 27.60 | 37.5 | 55.3 | 85.3 | 4,585 |
+| B | 20.75 | 35.7 | 44.6 | 52.2 | 6,504 |
+
+Timings cover normal slices before serialization, with nearest-rank
+tail percentiles. These short blocks under varying load cannot establish
+a speedup or a deployment bound. Atomic entry lifetime, hardware LA57,
+large leaves, physical copy failures and production signing remain open.

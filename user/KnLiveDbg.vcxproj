@@ -678,6 +678,7 @@
     <ClInclude Include="..\shared\KnGameObjectLifetime.h" />
     <ClInclude Include="..\shared\KnLiveDbgReadObservation.h" />
     <ClInclude Include="..\shared\KnLiveDbgPaging.h" />
+    <ClInclude Include="..\shared\KnLiveDbgTranslationObservation.h" />
     <ClInclude Include="..\shared\TimelineCallbackControl.h" />
     <ClInclude Include="..\shared\TimelineImageFilePins.h" />
     <ClInclude Include="..\shared\TimelineDrainCounters.h" />

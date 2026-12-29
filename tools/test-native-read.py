@@ -362,6 +362,99 @@ def check_roots(rows, earliest, latest):
     print(f"Process root JSON oracle passed: {len(rows)} reports, {len(changes) + 1} alterations rejected")
 
 
+def walk_status(levels=4, status=0, count=None, *, last=0, transferred=8):
+    reads = [dict(level=levels - i, copy_attempted=True, ntstatus=0, requested_bytes=8, transferred_bytes=8)
+             for i in range(levels if count is None else count)]
+    if reads:
+        reads[-1].update(ntstatus=last, transferred_bytes=transferred)
+    return dict(status_domain="ntstatus", walk_status=status, paging_levels=levels, entry_reads=reads)
+
+
+def with_walk(item, receipt):
+    if item["reply_valid"]:
+        item.update(returned_bytes=312, reply_size=312)
+    item.update(walk_receipt_requested=True, walk_receipt=receipt)
+    return item
+
+
+def with_walks(report, complete):
+    report.update(schema="kn.image_permission_queries.v3", entry_read_status_available=complete)
+    return report
+
+
+def failed_walk(rva, receipt, reason="translation_failed", *, returned=312, size=312, win32=0):
+    return with_walk(page(rva, None, reply=control(returned, size, win32=win32, reason=reason)), receipt)
+
+
+def walk_cases():
+    partial = 0x8000000d
+    status = case(4, 16384,
+                  with_walk(page(0, True), walk_status()),
+                  failed_walk(4096, walk_status(4, 0xc0000005)),
+                  failed_walk(8192, walk_status(4, partial, 2, last=partial, transferred=3)),
+                  failed_walk(12288, walk_status(4, partial, 1, transferred=4)))
+    rejected = case(4, 16384,
+                    failed_walk(0, None, "translation_observation_header"),
+                    failed_walk(4096, None, "translation_short", returned=311),
+                    failed_walk(8192, None, "", returned=0, size=None, win32=5),
+                    failed_walk(12288, walk_status(), "translation_physical_mismatch"))
+    no_read = case(1, 0, failed_walk(0, walk_status(4, 0xc0000005, 0)), finished=True)
+
+    def large(leaf):
+        p = dict(page(0, True), levels=5, entries=6 - leaf, page_size=1 << (12 + 9 * (leaf - 1)))
+        return with_walks(case(1, 0, with_walk(p, walk_status(5, count=6 - leaf)), finished=True), True)
+
+    def process(name):
+        report = root_cases()[name]
+        for item in report["pages"]:
+            with_walk(item, walk_status())
+        return with_walks(report, True)
+
+    return dict(status=with_walks(status, True), rejected=with_walks(rejected, False),
+                no_read=with_walks(no_read, False), large=large(2), huge=large(3),
+                stable=process("stable"), root=process("root"))
+
+
+def check_walks(rows, earliest, latest):
+    validate_slices(rows, walk_cases(), earliest, latest)
+    cases = list(walk_cases())
+    changes = [
+        ("status", "schema", "kn.image_permission_queries.v1"),
+        ("status", "entry_read_status_available", False),
+        ("status", "pages.0.walk_receipt_requested", 1),
+        ("status", "pages.0.walk_receipt.status_domain", "win32"),
+        ("status", "pages.0.walk_receipt.entry_reads.2.level", 3),
+        ("status", "pages.0.walk_receipt.entry_reads.0.physical_address", 0),
+        ("status", "pages.1.walk_receipt.walk_status", 0),
+        ("status", "pages.1.walk_receipt.entry_reads.3.ntstatus", 0xc0000005),
+        ("status", "pages.1.reply_valid", True),
+        ("status", "pages.2.walk_receipt.entry_reads.1.ntstatus", 0),
+        ("status", "pages.2.walk_receipt.entry_reads.1.transferred_bytes", 8),
+        ("status", "pages.2.walk_receipt.entry_reads.1.copy_attempted", False),
+        ("status", "pages.3.walk_receipt.entry_reads.0.ntstatus", 0x8000000d),
+        ("status", "pages.3.walk_receipt.entry_reads.0.transferred_bytes", False),
+        ("rejected", "entry_read_status_available", True),
+        ("rejected", "pages.0.walk_receipt", walk_status()),
+        ("rejected", "pages.1.returned_bytes", 312),
+        ("rejected", "pages.2.transport_succeeded", True),
+        ("rejected", "pages.2.walk_receipt", walk_status()),
+        ("rejected", "pages.3.walk_receipt", None),
+        ("no_read", "pages.0.walk_receipt.entry_reads", walk_status()["entry_reads"]),
+        ("large", "pages.0.walk_receipt.paging_levels", 4),
+        ("huge", "pages.0.walk_receipt.entry_reads", walk_status(5)["entry_reads"]),
+        ("stable", "pages.1.process_recheck", None),
+        ("root", "pages.0.used", True),
+    ]
+    for name, path, value in changes:
+        altered = replace_field(rows, cases.index(name), path, value)
+        try:
+            validate_slices(altered, walk_cases(), earliest, latest)
+        except AssertionError:
+            continue
+        raise AssertionError(f"accepted altered walk {name}.{path}")
+    print(f"Translation observation oracle passed: {len(rows)} reports, {len(changes)} alterations rejected")
+
+
 def validate_connection(rows, earliest, latest):
     assert len(rows) == 1 and type(rows[0]) is dict, "one connection report required"
     row = rows[0]
@@ -375,7 +468,9 @@ def validate_connection(rows, earliest, latest):
     completed = sum(t["completed"] for t in trials)
     overlap = sum(t["overlap"] for t in trials)
     assert overlap, "no overlapping caller intervals observed"
-    expected = dict(schema="kn.native_connection_test.v1", levels=levels, rounds=16, completed=completed,
+    detailed = row.get("schema") == "kn.native_connection_test.v2"
+    schema = "kn.native_connection_test.v2" if detailed else "kn.native_connection_test.v1"
+    expected = dict(schema=schema, levels=levels, rounds=16, completed=completed,
                     closed_before_submission=16 - completed, call_intervals_overlap=overlap)
     compare({k: v for k, v in row.items() if k not in ("trials", "slices")}, expected, "connection")
 
@@ -390,6 +485,15 @@ def validate_connection(rows, earliest, latest):
                        start=4096, finished=True, epoch="2"),
         "cancel": case(1, 0, data(0, False), stopped="cancelled", epoch="2"),
     }
+    if detailed:
+        for report in cases.values():
+            with_walks(report, True)
+            for item in report["pages"]:
+                status = 0 if item["reply_valid"] else 0xc0000005
+                if status:
+                    item.update(returned_bytes=312, reply_size=312, transport_win32=0, transport_succeeded=True,
+                                validation_reason="translation_failed")
+                with_walk(item, walk_status(levels, status))
     validate_slices(row.get("slices"), cases, earliest, latest)
     return expected
 
@@ -409,6 +513,13 @@ def check_connection(rows, earliest, latest, label):
         ("slices.2.stopped", ""), ("slices.2.started_ms", str(1 << 64)),
         ("slices.2.pages.0.root", 1234), ("slices.2.root_revalidated", True),
     ]
+    if expected["schema"] == "kn.native_connection_test.v2":
+        changes.extend([
+            ("schema", "kn.native_connection_test.v1"),
+            ("slices.1.pages.1.walk_receipt.walk_status", 0),
+            ("slices.1.pages.1.walk_receipt.entry_reads.0.ntstatus", 0xc0000005),
+            ("slices.2.pages.0.walk_receipt.entry_reads", []),
+        ])
     for path, value in changes:
         altered = replace_field(rows, 0, path, value)
         try:
@@ -450,6 +561,9 @@ def main():
     earliest = now() if now is not None else 0
     rows = run_controls(args.exe, "--permission-root-json")
     check_roots(rows, earliest, now() if now is not None else (1 << 64) - 1)
+    earliest = now() if now is not None else 0
+    rows = run_controls(args.exe, "--translation-observation-json")
+    check_walks(rows, earliest, now() if now is not None else (1 << 64) - 1)
     if args.live_connection:
         if now is None:
             parser.error("--live-connection requires Windows")

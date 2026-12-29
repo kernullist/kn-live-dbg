@@ -53,7 +53,13 @@ Run `tools/validate-native-read.ps1` with Python assertions enabled.
 The same test executable must pass its default 14 read reports,
 the 11 separate `--permission-json` reports and 14 simulated
 [process rechecks](VALIDATION.md#process-root-rechecks-on-2026-12-29)
-from `--permission-root-json`. Check that the
+from `--permission-root-json`. Also verify seven
+[detailed translation reports](VALIDATION.md#native-translation-read-status-on-2026-12-29)
+from `--translation-observation-json`. Compare individual copy statuses
+and counts with the walk outcome. Reject unbound replies, skipped levels,
+nonzero unused slots and any mapping bytes on failure. Check that failed
+transport has no walk receipt and a rejected mapping cannot produce a
+decision even when its read statuses survive. Check that the
 [independent reader](../tools/test-native-read.py) rejects altered
 summaries and page decisions, duplicate IDs and JSON members, extra
 address fields and incomplete streams. Confirm a valid reply withheld
@@ -78,6 +84,15 @@ service, enables writes or changes boot policy. Check the explicit
 `Live connection oracle passed` line, the level count and overlapping
 caller intervals. Record both possible race outcomes even when one is
 absent. No overlap, a failed page lock or a missing device fails this test.
+
+Run the same owned allocation with both ABI 17 service versions. Inspect
+`--capabilities --probe` before the test client opens the device. Verify
+`native_translation_observation_contract` is null with no qualified
+device, false on the older build and true when the extension is present.
+For the reserved page require Win32 error 998 on the original contract.
+With the extension require a delivered failure receipt with NTSTATUS
+`0xC0000005` and a full prefix of successful reads on this fixture.
+Check that an older client still takes the original path on the new driver.
 
 For offline replay, capture the probe's `--live-connection-json` output
 privately as UTF-8 and check its exit code before running

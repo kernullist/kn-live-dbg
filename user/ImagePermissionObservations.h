@@ -259,12 +259,21 @@ public:
                 json << L"null";
             }
         };
-        json << L"{\"schema\":\"kn.image_permission_queries." << (User ? L"v2" : L"v1")
+        bool requested = false;
+        bool allReads = Checked != 0;
+        for (uint32_t i = 0; i < Checked; ++i)
+        {
+            const auto& r = Pages[i].Reply;
+            requested = requested || r.ObservationRequested;
+            allReads = allReads && r.ObservationRequested && r.WalkStatus.has_value() && r.ReadCount &&
+                r.ReadCount <= r.Reads.size();
+        }
+        json << L"{\"schema\":\"kn.image_permission_queries." << (requested ? L"v3" : User ? L"v2" : L"v1")
             << L"\",\"operation_id\":" << mcpjson::Quote(Operation)
             << L",\"connection_epoch\":\"" << Epoch << L"\",\"clock\":\"windows_tick_count_ms\""
             << L",\"started_ms\":\"" << Started << L"\",\"root_source\":\"" << (User ? L"process" : L"current_per_call")
             << L"\",\"root_revalidated\":" << flag(User && Checked && !Failed && !Stopped)
-            << L",\"entry_read_status_available\":false,\"cpu_access_verified\":false"
+            << L",\"entry_read_status_available\":" << flag(allReads) << L",\"cpu_access_verified\":false"
             << L",\"initial_cursor_rva\":" << InitialCursor << L",\"cursor_rva\":" << Cursor
             << L",\"cycle_finished\":" << flag(CycleFinished) << L",\"visited\":" << Visited
             << L",\"pages_checked\":" << Checked << L",\"translations_unavailable\":" << Failed
@@ -288,6 +297,28 @@ public:
                 << L",\"all_writable\":" << (r.Accepted ? flag(r.AllWritable) : L"null")
                 << L",\"any_nx\":" << (r.Accepted ? flag(r.AnyNx) : L"null")
                 << L",\"candidate\":" << (item.Used ? flag(item.Candidate) : L"null");
+            if (requested)
+            {
+                json << L",\"walk_receipt_requested\":" << flag(r.ObservationRequested) << L",\"walk_receipt\":";
+                if (r.ObservationRequested && r.WalkStatus && r.ReadCount <= r.Reads.size())
+                {
+                    json << L"{\"status_domain\":\"ntstatus\",\"walk_status\":" << *r.WalkStatus
+                        << L",\"paging_levels\":" << r.WalkLevels << L",\"entry_reads\":[";
+                    for (uint32_t j = 0; j < r.ReadCount; ++j)
+                    {
+                        const auto& row = r.Reads[j];
+                        json << (j ? L"," : L"") << L"{\"level\":" << row.Level
+                            << L",\"copy_attempted\":" << flag(row.CopyAttempted != 0)
+                            << L",\"ntstatus\":" << row.RawStatus << L",\"requested_bytes\":8"
+                            << L",\"transferred_bytes\":" << row.Transferred << L"}";
+                    }
+                    json << L"]}";
+                }
+                else
+                {
+                    json << L"null";
+                }
+            }
             if (User)
             {
                 json << L",\"process_recheck\":";

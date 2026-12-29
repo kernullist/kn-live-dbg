@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 진행 중 · P02 엔트리별 읽기 결과
+
+**[P01 장치 시험](docs/VALIDATION.md#owned-process-candidates-on-2026-12-29)은 `9f7fde40`까지 원격 `main`과 일치했다.** 이번 [P02 확장](docs/ARCHITECTURE.md#native-translation-read-status)은 지원 드라이버에 한해 기존 변환에서 읽은 각 엔트리의 원래 NTSTATUS와 복사 바이트 수를 보존한다. ABI 17의 접근 권한과 쓰기 기본 거부를 유지한다. [보고서](docs/COMMAND_REFERENCE.md#image-permission-queries)에서 호출 전달, 변환 성공, 루트 재확인 뒤의 판정 사용을 따로 확인한다.
+
+[실제 장치 시험](docs/VALIDATION.md#native-translation-read-status-on-2026-12-29)에서 신·구 클라이언트와 드라이버를 교차 실행했다. 이 PC의 4단계 페이징에서 예약 페이지는 엔트리 4개를 모두 8바이트씩 읽고도 변환에 실패했다. 자체 이미지 1,048페이지 응답에서 읽기 4,192건을 확인했고 중단·재연결에 걸린 8개 응답은 판정에 쓰지 않았다. 짧은 복사·복사 오류, 큰 페이지와 LA57은 모의 조건이다. 원본 응답과 장치 시험 산출물은 비공개로 유지한다.
+
+### 재개 순서
+
+1. 작업 트리와 임시 장치 정리 상태를 확인하고 [기본 검증](tools/validate-native-read.ps1)과 [실장치 절차](docs/MANUAL_TEST_CHECKLIST.md#native-connection-lab)를 구분한다. Gate 0의 P01 일반 탐색, P04·P14 정책·출처 대조와 P16 부하 측정은 계속 확인한다.
+2. [VS1](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)의 기존 [P03·P06 구현](docs/FEATURE_PLAN.md#full-kernel-integration-design-2026-11-06)과 시험부터 대조한다. 승인된 자체 이미지 한 종류로 원본 종료·제거 후의 오프라인 판정, 정상 로더·ASLR, 실패와 중단의 재현을 같은 경로에서 확인한다.
+3. 커널 엔트리 수명, 실제 부분 복사, LA57, 고부하 재방문 기한과 AddressSanitizer 오류는 미검증이다. Gate 0부터 4까지 종료 조건은 열려 있다.
+
+---
+
 ## 2026-12-29 · Gate 0 진행 중 · P01 실제 장치와 자체 자식 검증
 
 **[신규 후보 예약](docs/ARCHITECTURE.md#process-candidate-arrivals)은 `d0a62a96`까지 원격 `main`과 일치했다.** 이어서 [이 PC의 장치 시험 6회](docs/VALIDATION.md#owned-process-candidates-on-2026-12-29)에서 257명·1,025명 고정 집합, 살아 있는 자식 교대와 실제 생성·종료를 구분했다. 장치 조회와 SPI·Toolhelp는 실측했고, 후보는 직접 소유한 자식 중에서 시험 도구가 선택했다. **일반 KMON 탐색과 전체 커널 목록 검증은 남아 있다.**

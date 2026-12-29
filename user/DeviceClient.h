@@ -183,6 +183,7 @@ public:
     AddressSpaceDescriptor AddressSpace() const;
     uint64_t ObservationEpoch() const;
     bool HasReadObservationContract() const;
+    bool HasTranslationObservationContract() const;
     NativeReadObservation ReadObservation(KNDBG_OBSERVATION_READ_REQUEST request, std::wstring* error = nullptr);
     bool QuerySessionStatus(DriverSessionStatus* status, std::wstring* error);
     bool ResolveProcess(

@@ -7,6 +7,7 @@
 #include "../shared/TimelineDrainCounters.h"
 #include "../shared/KnLiveDbgReadObservation.h"
 #include "../shared/KnLiveDbgPaging.h"
+#include "../shared/KnLiveDbgTranslationObservation.h"
 
 extern "C"
 NTKERNELAPI
@@ -1184,7 +1185,8 @@ static BOOLEAN KnDbgReleaseController(PKNDBG_FILE_CONTEXT FileContext)
     return lastController;
 }
 
-static NTSTATUS KnDbgReadPhysicalAddress(ULONGLONG PhysicalAddress, PVOID Output, SIZE_T Length, PSIZE_T BytesCopied)
+static NTSTATUS KnDbgReadPhysicalAddress(ULONGLONG PhysicalAddress, PVOID Output, SIZE_T Length,
+    PSIZE_T BytesCopied, bool* CopyAttempted = nullptr)
 {
     NTSTATUS status = STATUS_UNSUCCESSFUL;
 
@@ -1212,13 +1214,18 @@ static NTSTATUS KnDbgReadPhysicalAddress(ULONGLONG PhysicalAddress, PVOID Output
         source.PhysicalAddress.QuadPart = static_cast<LONGLONG>(PhysicalAddress);
 
         *BytesCopied = 0;
+        if (CopyAttempted)
+        {
+            *CopyAttempted = true;
+        }
         status = MmCopyMemory(Output, source, Length, MM_COPY_MEMORY_PHYSICAL, BytesCopied);
     } while (false);
 
     return status;
 }
 
-static NTSTATUS KnDbgReadPhysicalU64(ULONGLONG PhysicalAddress, PULONGLONG Value)
+static NTSTATUS KnDbgReadPhysicalU64(ULONGLONG PhysicalAddress, PULONGLONG Value,
+    ULONG Level, KNDBG_TRANSLATE_OBSERVATION_RESPONSE* Observation)
 {
     NTSTATUS status = STATUS_UNSUCCESSFUL;
 
@@ -1232,7 +1239,14 @@ static NTSTATUS KnDbgReadPhysicalU64(ULONGLONG PhysicalAddress, PULONGLONG Value
 
         ULONGLONG localValue = 0;
         SIZE_T bytesCopied = 0;
-        status = KnDbgReadPhysicalAddress(PhysicalAddress, &localValue, sizeof(localValue), &bytesCopied);
+        bool attempted = false;
+        status = KnDbgReadPhysicalAddress(PhysicalAddress, &localValue, sizeof(localValue), &bytesCopied, &attempted);
+        if (Observation && !KnDbgRecordTranslationRead(*Observation, Level, attempted,
+            static_cast<KNDBG_UINT32>(status), bytesCopied))
+        {
+            status = STATUS_DATA_ERROR;
+            break;
+        }
         if (!NT_SUCCESS(status))
         {
             break;
@@ -1341,7 +1355,8 @@ static NTSTATUS KnDbgTranslateVirtualAddress(
     ULONGLONG DirectoryTableBase,
     ULONGLONG VirtualAddress,
     ULONG Length,
-    KNDBG_TRANSLATE_VIRTUAL_RESPONSE* Response)
+    KNDBG_TRANSLATE_VIRTUAL_RESPONSE* Response,
+    KNDBG_TRANSLATE_OBSERVATION_RESPONSE* Observation)
 {
     NTSTATUS status = STATUS_UNSUCCESSFUL;
 
@@ -1360,6 +1375,10 @@ static NTSTATUS KnDbgTranslateVirtualAddress(
         }
 
         bool la57Active = KnDbgIsLa57Active();
+        if (Observation)
+        {
+            Observation->PagingLevels = la57Active ? 5u : 4u;
+        }
         if (KnDbgRangeOverflows(VirtualAddress, Length) || !KnDbgIsCanonicalAddress(VirtualAddress, la57Active))
         {
             status = STATUS_ACCESS_VIOLATION;
@@ -1404,7 +1423,7 @@ static NTSTATUS KnDbgTranslateVirtualAddress(
             ULONGLONG pml5Index = (VirtualAddress >> 48) & 0x1ffull;
             ULONGLONG pml5eAddress = directoryTableBase + pml5Index * sizeof(ULONGLONG);
             Response->Pml5eAddress = pml5eAddress;
-            status = KnDbgReadPhysicalU64(pml5eAddress, &Response->Pml5e);
+            status = KnDbgReadPhysicalU64(pml5eAddress, &Response->Pml5e, 5, Observation);
             if (!NT_SUCCESS(status))
             {
                 break;
@@ -1426,7 +1445,7 @@ static NTSTATUS KnDbgTranslateVirtualAddress(
 
         ULONGLONG pml4eAddress = pml4Base + pml4Index * sizeof(ULONGLONG);
         Response->Pml4eAddress = pml4eAddress;
-        status = KnDbgReadPhysicalU64(pml4eAddress, &Response->Pml4e);
+        status = KnDbgReadPhysicalU64(pml4eAddress, &Response->Pml4e, 4, Observation);
         if (!NT_SUCCESS(status))
         {
             break;
@@ -1440,7 +1459,7 @@ static NTSTATUS KnDbgTranslateVirtualAddress(
 
         ULONGLONG pdpteAddress = (Response->Pml4e & KNDBG_PTE_4K_BASE_MASK) + pdptIndex * sizeof(ULONGLONG);
         Response->PdpteAddress = pdpteAddress;
-        status = KnDbgReadPhysicalU64(pdpteAddress, &Response->Pdpte);
+        status = KnDbgReadPhysicalU64(pdpteAddress, &Response->Pdpte, 3, Observation);
         if (!NT_SUCCESS(status))
         {
             break;
@@ -1470,7 +1489,7 @@ static NTSTATUS KnDbgTranslateVirtualAddress(
 
         ULONGLONG pdeAddress = (Response->Pdpte & KNDBG_PTE_4K_BASE_MASK) + pdIndex * sizeof(ULONGLONG);
         Response->PdeAddress = pdeAddress;
-        status = KnDbgReadPhysicalU64(pdeAddress, &Response->Pde);
+        status = KnDbgReadPhysicalU64(pdeAddress, &Response->Pde, 2, Observation);
         if (!NT_SUCCESS(status))
         {
             break;
@@ -1500,7 +1519,7 @@ static NTSTATUS KnDbgTranslateVirtualAddress(
 
         ULONGLONG pteAddress = (Response->Pde & KNDBG_PTE_4K_BASE_MASK) + ptIndex * sizeof(ULONGLONG);
         Response->PteAddress = pteAddress;
-        status = KnDbgReadPhysicalU64(pteAddress, &Response->Pte);
+        status = KnDbgReadPhysicalU64(pteAddress, &Response->Pte, 1, Observation);
         if (!NT_SUCCESS(status))
         {
             break;
@@ -1551,7 +1570,7 @@ static NTSTATUS KnDbgHandleGetVersion(PIRP Irp, PIO_STACK_LOCATION Stack, PVOID 
         response->Flags = KNDBG_VERSION_FLAG_SINGLE_CONTROLLER | KNDBG_VERSION_FLAG_DEFAULT_WRITE_DENIED |
             KNDBG_VERSION_FLAG_READ_OBSERVATION | KNDBG_VERSION_FLAG_TIMELINE_CONTROL_RECEIPT |
             KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID | KNDBG_VERSION_FLAG_TIMELINE_IMAGE_STREAM |
-            KNDBG_VERSION_FLAG_TIMELINE_DRAIN_COUNTERS;
+            KNDBG_VERSION_FLAG_TIMELINE_DRAIN_COUNTERS | KNDBG_VERSION_FLAG_TRANSLATION_OBSERVATION;
         if (KnDbgIsLa57Active())
         {
             response->Flags |= KNDBG_VERSION_FLAG_LA57_ACTIVE;
@@ -2911,17 +2930,60 @@ static NTSTATUS KnDbgHandleTranslateVirtual(PIRP Irp, PIO_STACK_LOCATION Stack, 
         KNDBG_TRANSLATE_VIRTUAL_REQUEST request = {};
         RtlCopyMemory(&request, Buffer, sizeof(request));
 
-        RtlZeroMemory(Buffer, outputLength);
+        // The request and response alias the same METHOD_BUFFERED allocation.
+        // Capture and validate the complete request before initializing output.
+        KNDBG_TRANSLATE_OBSERVATION_RESPONSE* observation = nullptr;
+        KNDBG_TRANSLATE_OBSERVATION_REQUEST detailed = {};
+        if ((request.Flags & KNDBG_TRANSLATE_REQUEST_OBSERVATION) || request.Size == sizeof(detailed))
+        {
+            if (inputLength != sizeof(detailed) || request.Size != sizeof(detailed))
+            {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            if (outputLength < sizeof(*observation))
+            {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlCopyMemory(&detailed, Buffer, sizeof(detailed));
+            if (!KnDbgTranslationObservationRequestValid(detailed))
+            {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            observation = static_cast<KNDBG_TRANSLATE_OBSERVATION_RESPONSE*>(Buffer);
+        }
 
-        KNDBG_TRANSLATE_VIRTUAL_RESPONSE* response =
-            reinterpret_cast<KNDBG_TRANSLATE_VIRTUAL_RESPONSE*>(Buffer);
+        RtlZeroMemory(Buffer, observation ? sizeof(*observation) : sizeof(KNDBG_TRANSLATE_VIRTUAL_RESPONSE));
+        auto* response = observation ? &observation->Translation : static_cast<KNDBG_TRANSLATE_VIRTUAL_RESPONSE*>(Buffer);
+        if (observation)
+        {
+            observation->Size = sizeof(*observation);
+            observation->Version = KNDBG_TRANSLATE_OBSERVATION_VERSION;
+            observation->DriverAbi = KNDBG_ABI_VERSION;
+            observation->StatusDomain = KNDBG_STATUS_DOMAIN_NTSTATUS;
+            observation->Request = detailed;
+        }
 
         status = KnDbgTranslateVirtualAddress(
             request.DirectoryTableBase,
             request.VirtualAddress,
             request.Length,
-            response);
+            response,
+            observation);
 
+        if (observation)
+        {
+            observation->RawStatus = static_cast<KNDBG_UINT32>(status);
+            if (!NT_SUCCESS(status))
+            {
+                RtlZeroMemory(response, sizeof(*response));
+            }
+            information = sizeof(*observation);
+            status = STATUS_SUCCESS;
+            break;
+        }
         if (!NT_SUCCESS(status))
         {
             break;

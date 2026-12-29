@@ -30,6 +30,7 @@ struct RuntimeCapabilityProbe
     uint64_t NativeSourceEpoch = 0;
     uint32_t NativeVirtualAddressBits = 0;
     bool NativeReadObservationSupported = false;
+    bool NativeTranslationObservationSupported = false;
     bool NativeCloseAttempted = false, NativeCloseSucceeded = false;
     DWORD NativeCloseError = ERROR_SUCCESS;
     std::wstring NativeReason;
@@ -210,6 +211,8 @@ inline std::wstring RuntimeCapabilityProbeJson(const RuntimeCapabilityProbe& pro
         L",\"native_source_epoch\":" + std::to_wstring(probe.NativeSourceEpoch) +
         L",\"native_virtual_address_bits\":" + (probe.NativeContractPassed ? std::to_wstring(probe.NativeVirtualAddressBits) : L"null") +
         L",\"native_read_observation_contract\":" + (probe.NativeContractPassed ? boolean(probe.NativeReadObservationSupported) : L"null") +
+        L",\"native_translation_observation_contract\":" +
+            (probe.NativeContractPassed ? boolean(probe.NativeTranslationObservationSupported) : L"null") +
         L",\"native_reason\":" + mcpjson::Quote(probe.NativeReason) +
         L",\"native_close_win32_status\":" + (probe.NativeCloseAttempted ? std::to_wstring(probe.NativeCloseError) : L"null") +
         L",\"native_close_succeeded\":" + (probe.NativeCloseAttempted ? boolean(probe.NativeCloseSucceeded) : L"null") +
