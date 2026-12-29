@@ -3414,8 +3414,12 @@ identity-qualified read without cancellation or an observed overrun.
 
 After qualifying an image reference, [KMON](../user/KernelMonitorVerification.cpp)
 resumes at the image's saved RVA. A [slice](../user/ImagePermissionObservations.h)
-visits up to 4,096 offsets in 4 KiB steps and requests translations of one
-byte at up to four offsets outside declared executable pages. A process
+visits up to 4,096 offsets in 4 KiB steps. It reserves two of the four
+translation calls before advancing to another offset outside declared
+executable pages. Both calls request the same byte. A failed first call
+uses one slot. A lone remaining slot stays unused until a new slice can
+attempt a complete pair. With successful calls this covers two pages per
+slice. A process
 image needs a [PID lookup](#process-lookup-replies) and an exact eight-byte
 creation time matching the expected lifetime on the same connection. A
 kernel image uses the current root for each request. An unavailable layout,
@@ -3431,26 +3435,41 @@ over the returned entries. An eligible page has no NX bit and a process
 page also needs user access at every level. Writability is recorded
 independently. A candidate is a request for further inspection.
 
-For process images the [scanner](../user/ImagePermissionObservations.h)
-repeats the PID lookup after each accepted translation. It compares
+### Comparing two native image translations
+
+For an accepted first translation the [scanner](../user/ImagePermissionObservations.h)
+requests a second one with the same root argument, address, length
+and expected connection epoch. A current-root query can return a
+different root. Both calls must publish a mapping for the requested
+byte. The scanner compares root, flags, extent, resolved physical
+address and all paging entry locations and values locally. A change
+to an accessed or dirty bit alone suffices to withhold a decision.
+Neither a matching rights summary nor two empty outputs qualify.
+The [v4 report](COMMAND_REFERENCE.md#image-permission-queries) records
+both responses and the comparison without raw addresses or entry values.
+Matching samples leave changes between calls and subsequent reuse open.
+
+For process images the scanner repeats the PID lookup after each
+matching translation pair. It compares
 the process object to the first lookup even when discovery supplied
 only the PID and creation time. It checks the directory base used by
 the translation and reads the creation time again only if both values
-match. A full slice can issue five lookups, five creation reads and
-four translations. An ordinary translation failure needs no follow-up
-lookup. The [measured cost](VALIDATION.md#process-root-rechecks-on-2026-12-29)
-excludes serialization and queue processing.
+match. A full slice can issue three lookups, three creation reads and
+four translations. A failed or conflicting pair needs no follow-up
+lookup. The [earlier measurement](VALIDATION.md#process-root-rechecks-on-2026-12-29)
+covered the single-translation policy. The new per-image latency under
+load remains unmeasured.
 
 On an observed cancellation or connection change during translation, KMON
 keeps the result, withholds that page and restores the cursor to its RVA.
 It applies the same rule to an incomplete or conflicting process check.
 Earlier decisions remain in the [slice report](COMMAND_REFERENCE.md#image-permission-queries).
-An ordinary failed translation advances the cursor. Each call describes a
-single reply. A negotiated [translation receipt](#native-translation-read-status)
-can also preserve the status of each entry read in that call.
+An ordinary failed translation or a disagreement between two replies
+advances the cursor with no decision. A negotiated [translation receipt](#native-translation-read-status)
+preserves the status of each entry read independently in each call.
 Matching process roots at the observation points cannot exclude a change
-and restoration in between. Entry stability, effective CPU access and
-execution remain unknown. The
+and restoration in between. Continuous entry stability, effective CPU
+access and execution remain unknown. The
 [independent checks](VALIDATION.md#image-permission-reports-on-2026-12-29)
 use controlled replies. A [separate live test](VALIDATION.md#native-connection-tests-on-2026-12-29)
 uses the same scanner and the production client with an owned allocation.
@@ -3458,6 +3477,8 @@ It replaces the connection after a successful call, checks the stale
 session token and resumes on the new epoch. The test races close with
 translation separately. Caller intervals include time waiting on the
 client mutex. They cannot establish overlap inside the driver.
+The [paired device trials](VALIDATION.md#paired-image-translations-on-2026-12-29)
+also covered an observed data-page protection change on both ABI 17 paths.
 
 ### Native translation read status
 

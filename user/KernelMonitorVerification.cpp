@@ -1227,12 +1227,11 @@ void KernelMonitor::ScanImagePermissionCandidates(const std::wstring& path, uint
             });
         }
     }
-    scan.Scan(base, work->Reference.SizeOfImage, [&](uint64_t rva)
+    scan.ScanPaired(base, work->Reference.SizeOfImage, [&](uint64_t rva)
     {
         return DeclaredExecutableImagePage(work->Reference, rva);
-    }, [&](uint64_t root, uint64_t address, NativeTranslationObservation& reply)
+    }, [&](uint64_t root, uint64_t address, PhysicalTranslationInfo& mapping, NativeTranslationObservation& reply)
     {
-        PhysicalTranslationInfo mapping{};
         return device->TranslateVirtual(root, address, 1, &mapping, nullptr, &reply, epoch);
     }, [&](uint64_t address)
     {

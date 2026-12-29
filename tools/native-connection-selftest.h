@@ -210,7 +210,139 @@ namespace native_connection_tests
         return report.good();
     }
 
-    inline int Run()
+    class ReadOnlyPage
+    {
+        void* Page;
+        DWORD Previous = 0;
+
+    public:
+        explicit ReadOnlyPage(void* page) : Page(page)
+        {
+        }
+
+        ReadOnlyPage(const ReadOnlyPage&) = delete;
+        ReadOnlyPage& operator=(const ReadOnlyPage&) = delete;
+
+        bool Set()
+        {
+            DWORD old = 0;
+            if (!VirtualProtect(Page, PageBytes, PAGE_READONLY, &old))
+            {
+                return false;
+            }
+            Previous = old;
+            return old == PAGE_READWRITE;
+        }
+
+        bool Restore()
+        {
+            DWORD old = 0;
+            if (!Previous || !VirtualProtect(Page, PageBytes, Previous, &old))
+            {
+                return false;
+            }
+            Previous = 0;
+            MEMORY_BASIC_INFORMATION info{};
+            return old == PAGE_READONLY && VirtualQuery(Page, &info, sizeof(info)) == sizeof(info) &&
+                info.State == MEM_COMMIT && info.Type == MEM_PRIVATE && info.Protect == PAGE_READWRITE;
+        }
+
+        ~ReadOnlyPage()
+        {
+            if (Previous)
+            {
+                Restore();
+            }
+        }
+    };
+
+    // Only the private, non-executable allocation in Run is used here.
+    // Keep later controls on the untouched first page. Restoring the Win32
+    // protection of the second page does not attest its hardware write bit.
+    inline bool ExercisePairs(DeviceClient& device, uint64_t base, std::ostringstream& report)
+    {
+        const auto epoch = device.ObservationEpoch();
+        const bool detailed = device.HasTranslationObservationContract();
+        bool clean = true;
+        unsigned queued = 0;
+        enum class Trial
+        {
+            Stable, Reserved, Protect, Cancel, Replace, Resume
+        };
+        for (const auto trial : {Trial::Stable, Trial::Reserved, Trial::Protect, Trial::Cancel, Trial::Replace, Trial::Resume})
+        {
+            const auto connection = device.ObservationEpoch();
+            const bool reserved = trial == Trial::Reserved;
+            const bool stable = trial == Trial::Stable;
+            const bool protect = trial == Trial::Protect;
+            const auto start = reserved ? 2ull * PageBytes : protect ? PageBytes : 0;
+            const auto size = reserved ? 3ull * PageBytes : stable || protect ? 2ull * PageBytes : PageBytes;
+            ImagePermissionObservations scan(connection, start, false);
+            unsigned calls = 0;
+            bool cancelled = false;
+            bool restored = false;
+            scan.ScanPaired(base, size, [](uint64_t)
+            {
+                return false;
+            }, [&](uint64_t root, uint64_t address, PhysicalTranslationInfo& mapping, NativeTranslationObservation& reply)
+            {
+                ++calls;
+                if (root || address < base || address - base < start || address - base >= size || (address - base) % PageBytes)
+                {
+                    clean = false;
+                    return false;
+                }
+                ReadOnlyPage page(reinterpret_cast<void*>(base + PageBytes));
+                if (protect && calls == 2 && !page.Set())
+                {
+                    clean = false;
+                    return false;
+                }
+                const bool ok = device.TranslateVirtual(0, address, 1, &mapping, nullptr, &reply, connection);
+                if (protect && calls == 2)
+                {
+                    restored = page.Restore();
+                }
+                if (trial == Trial::Replace && calls == 2)
+                {
+                    if (!Close(device) || !Open(device, connection))
+                    {
+                        clean = false;
+                    }
+                }
+                cancelled = trial == Trial::Cancel && calls == 2;
+                return ok;
+            }, [&](uint64_t)
+            {
+                ++queued;
+            }, [&]() -> const wchar_t*
+            {
+                if (cancelled)
+                {
+                    return L"cancelled";
+                }
+                return connection == device.ObservationEpoch() ? nullptr : L"source_changed";
+            });
+            const auto& first = scan.Pages[0];
+            const unsigned expected = stable ? 4u : reserved ? 1u : 2u;
+            const unsigned matched = stable ? 2u : trial == Trial::Resume ? 1u : 0u;
+            if (!clean || queued || restored != protect || calls != expected || scan.TranslationCalls != calls ||
+                scan.Checked != (stable ? 2u : 1u) || scan.Matched != matched || scan.Failed != scan.Checked - matched ||
+                !first.Reply.Attempted || first.Reply.ObservationRequested != detailed ||
+                (trial == Trial::Resume ? connection <= epoch : connection != epoch) ||
+                (trial == Trial::Protect && (!first.Second || !MatchesDataPermissions(first.Reply) ||
+                    !first.Second->Reply.Accepted || first.Second->Reply.AllWritable || !first.Second->Reply.AnyNx ||
+                    std::wstring_view(first.Second->Result) != L"entry_changed")))
+            {
+                std::cerr << "Unexpected private page pair outcome at trial " << static_cast<unsigned>(trial) << "\n";
+                return false;
+            }
+            report << mcpjson::WideToUtf8(scan.Json()) << "\n";
+        }
+        return Close(device) && report.good();
+    }
+
+    inline int Run(bool pairs = false)
     {
         SYSTEM_INFO system{};
         GetNativeSystemInfo(&system);
@@ -237,7 +369,8 @@ namespace native_connection_tests
             {
                 try
                 {
-                    verified = Exercise(device, reinterpret_cast<uint64_t>(allocation), report);
+                    const auto base = reinterpret_cast<uint64_t>(allocation);
+                    verified = pairs ? ExercisePairs(device, base, report) : Exercise(device, base, report);
                 }
                 catch (...)
                 {

@@ -185,6 +185,9 @@ def validate_slices(rows, cases, earliest, latest):
         for actual, want in zip(row["pages"], expected["pages"]):
             assert isinstance(actual, dict), name
             intervals = [(actual, want)]
+            if want.get("entry_recheck") is not None:
+                assert type(actual.get("entry_recheck")) is dict, name
+                intervals.append((actual["entry_recheck"], want["entry_recheck"]))
             if want.get("process_recheck") is not None:
                 assert type(actual.get("process_recheck")) is dict, name
                 intervals.append((actual["process_recheck"], want["process_recheck"]))
@@ -455,6 +458,176 @@ def check_walks(rows, earliest, latest):
     print(f"Translation observation oracle passed: {len(rows)} reports, {len(changes)} alterations rejected")
 
 
+def pair_page(first, result="matched", second=None):
+    if result is None:
+        first["entry_recheck"] = None
+    else:
+        check = dict(first if second is None else second, result=result)
+        for key in ("rva", "candidate", "used"):
+            del check[key]
+        first["entry_recheck"] = check
+    return first
+
+
+def paired(report, calls, matches, complete=True):
+    report.update(schema="kn.image_permission_queries.v4", translation_limit=4, translation_calls=calls,
+                  entry_pairs_matched=matches, entry_read_status_available=complete)
+    return report
+
+
+def entry_cases():
+    def good(offset=0, decision=True, **attributes):
+        return with_walk(page(offset, decision, **attributes), walk_status())
+
+    def accepted():
+        return pair_page(good()), pair_page(good(4096))
+
+    def one(item, *, stop="", calls=2, matches=0, detailed=True):
+        return paired(case(1, 0, item, finished=not stop, stopped=stop), calls, matches, detailed)
+
+    large = with_walk(dict(page(0, True), levels=5, entries=4, page_size=1 << 21), walk_status(5, count=4))
+    huge = with_walk(dict(page(0, None), levels=5, entries=3, page_size=1 << 30), walk_status(5, count=3))
+    partial = failed_walk(0, walk_status(4, 0x8000000d, 2, last=0x8000000d, transferred=3))
+    legacy = dict(page(0, True), walk_receipt_requested=False, walk_receipt=None)
+    process = dict(lookup=control(40, 40), read=creation())
+    changed = pair_page(good(4096, None))
+    changed["process_recheck"] = recheck("root_changed", read=None)
+    return {
+        "stable": paired(case(2, 8192, *accepted()), 4, 2),
+        "upper": paired(case(2, 8192, pair_page(good(0, None), "entry_changed"),
+                             pair_page(good(4096, None), "entry_changed", good(4096, None, nx=True))), 4, 0),
+        "root": one(pair_page(good(0, None), "root_changed")),
+        "partial": one(pair_page(good(0, None), "unavailable", partial)),
+        "first": paired(case(2, 8192, pair_page(failed_walk(0, walk_status(4, 0xc0000005)), None),
+                             pair_page(good(4096))), 3, 1),
+        "cancel": one(pair_page(good(0, None), "cancelled"), stop="cancelled"),
+        "epoch": one(pair_page(good(0, None), "source_changed", dict(good(), source_epoch="10")),
+                     stop="source_changed"),
+        "interrupted": one(pair_page(good(0, None), None), stop="cancelled", calls=1),
+        "large": one(pair_page(large), matches=1),
+        "huge": one(pair_page(huge, "entry_changed", dict(huge, all_writable=False))),
+        "legacy": one(pair_page(legacy), matches=1, detailed=False),
+        "process": paired(case(2, 8192, *accepted(), **process), 4, 2),
+        "process-root": paired(case(2, 4096, pair_page(good()), changed, stopped="root_changed", **process), 4, 2),
+        "absent-outputs": one(pair_page(good(0, None), "inconsistent_reply")),
+        "flags": one(pair_page(good(0, None), "inconsistent_reply", good(0, None, user=False))),
+    }
+
+
+def check_entries(rows, earliest, latest):
+    def verify(data):
+        validate_slices(data, entry_cases(), earliest, latest)
+
+    verify(rows)
+    names = list(entry_cases())
+    changes = [
+        ("stable", "schema", "kn.image_permission_queries.v3"), ("stable", "translation_calls", 2),
+        ("stable", "translation_limit", 8), ("stable", "entry_pairs_matched", True),
+        ("stable", "pages.0.entry_recheck", None), ("stable", "pages.1.entry_recheck.start_ms", "00"),
+        ("stable", "pages.0.entry_recheck.entry_value", 0), ("upper", "pages.0.entry_recheck.result", "matched"),
+        ("upper", "pages.1.entry_recheck.any_nx", False), ("root", "pages.0.entry_recheck.result", "entry_changed"),
+        ("partial", "pages.0.entry_recheck.reply_valid", True),
+        ("partial", "pages.0.entry_recheck.walk_receipt.entry_reads.1.transferred_bytes", 8),
+        ("first", "pages.0.entry_recheck", {}), ("first", "cursor_rva", 12288),
+        ("cancel", "pages.0.entry_recheck.result", "matched"), ("epoch", "pages.0.entry_recheck.source_epoch", "9"),
+        ("interrupted", "translation_calls", 2), ("large", "pages.0.entry_recheck.entries", 5),
+        ("huge", "pages.0.entry_recheck.all_writable", True), ("legacy", "entry_read_status_available", True),
+        ("process", "pages.0.process_recheck", None), ("process-root", "entry_pairs_matched", 1),
+        ("absent-outputs", "pages.0.entry_recheck.result", "matched"), ("flags", "pages.0.used", True),
+    ]
+
+    def reject(altered):
+        try:
+            verify(altered)
+        except AssertionError:
+            return
+        raise AssertionError("accepted altered paired translation")
+
+    for name, field, value in changes:
+        reject(replace_field(rows, names.index(name), field, value))
+    # Both observed replies are valid and have the same derived permissions.
+    # Replacing the comparison and all its counters must still fail.
+    edited = copy.deepcopy(rows)
+    conflict = edited[names.index("upper")]
+    conflict["pages"][0].update(candidate=True, used=True)
+    conflict["pages"][0]["entry_recheck"]["result"] = "matched"
+    conflict.update(entry_pairs_matched=1, translations_unavailable=1, candidates=1)
+    reject(edited)
+    control = copy.deepcopy(rows)
+
+    def omissions(item):
+        removed = 0
+        if type(item) is list:
+            return sum(omissions(child) for child in item)
+        if type(item) is dict:
+            for key in list(item):
+                child = item.pop(key)
+                try:
+                    reject(control)
+                finally:
+                    item[key] = child
+                removed += 1 + omissions(child)
+        return removed
+
+    missing = omissions(control)
+    verify(control)
+    print(f"Paired translation oracle passed: {len(rows)} reports, {len(changes) + 1} alterations and "
+          f"{missing} omissions rejected")
+
+
+def check_live_entries(rows, earliest, latest, label):
+    assert len(rows) == 6
+    first = rows[0]["pages"][0]
+    levels = first["levels"]
+    detailed = first["walk_receipt_requested"]
+    assert type(levels) is int and levels in (4, 5) and type(detailed) is bool
+
+    def observed(item, status=0):
+        if detailed:
+            return with_walk(item, walk_status(levels, status))
+        return dict(item, walk_receipt_requested=False, walk_receipt=None)
+
+    def data(offset=0, decision=False, writable=True, epoch="1"):
+        return observed(dict(page(offset, decision, writable=writable, nx=True), levels=levels, entries=levels,
+                             source_epoch=epoch))
+
+    def cases():
+        if detailed:
+            missing = observed(page(8192, None, reply=control(312, 312, reason="translation_failed")), 0xc0000005)
+        else:
+            missing = observed(page(8192, None, reply=control(0, None, win32=998)))
+        protected = pair_page(data(4096, None), "entry_changed", data(4096, writable=False))
+        return {
+            "stable": paired(case(2, 8192, pair_page(data()), pair_page(data(4096)), epoch="1"), 4, 2, detailed),
+            "reserved": paired(case(1, 0, pair_page(missing, None), start=8192, finished=True, epoch="1"),
+                               1, 0, detailed),
+            "protected": paired(case(1, 0, protected, start=4096, finished=True, epoch="1"), 2, 0, detailed),
+            "cancelled": paired(case(1, 0, pair_page(data(decision=None), "cancelled"),
+                                    stopped="cancelled", epoch="1"), 2, 0, detailed),
+            "replace": paired(case(1, 0, pair_page(data(decision=None), "source_changed"),
+                                   stopped="source_changed", epoch="1"), 2, 0, detailed),
+            "resumed": paired(case(1, 0, pair_page(data(epoch="2")), finished=True, epoch="2"), 2, 1, detailed),
+        }
+
+    validate_slices(rows, cases(), earliest, latest)
+    changes = [
+        (0, "pages.1.entry_recheck", None), (0, "translation_calls", 3), (1, "pages.0.entry_recheck", {}),
+        (1, "pages.0.used", True), (2, "pages.0.entry_recheck.all_writable", True),
+        (2, "pages.0.entry_recheck.result", "matched"), (2, "pages.0.candidate", False),
+        (3, "stopped", ""), (3, "pages.0.entry_recheck.used", False), (4, "cursor_rva", 4096),
+        (4, "pages.0.entry_recheck.source_epoch", "2"), (5, "pages.0.entry_recheck.source_epoch", "1"),
+        (5, "entry_pairs_matched", True), (5, "pages.0.entry_recheck.root", 1234),
+    ]
+    for i, key, value in changes:
+        try:
+            validate_slices(replace_field(rows, i, key, value), cases(), earliest, latest)
+        except AssertionError:
+            continue
+        raise AssertionError(f"accepted altered private page report {key}")
+    print(f"{label} paired translations passed: {levels} levels, entry status={detailed}, "
+          f"{len(rows)} reports, {len(changes)} alterations rejected")
+
+
 def validate_connection(rows, earliest, latest):
     assert len(rows) == 1 and type(rows[0]) is dict, "one connection report required"
     row = rows[0]
@@ -539,13 +712,15 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--exe")
     source.add_argument("--connection-report", type=Path, help="Replay one private report offline")
+    source.add_argument("--entry-report", type=Path, help="Replay six private paired translation reports offline")
     parser.add_argument("--live-connection", action="store_true", help="Also use an already loaded test driver")
     args = parser.parse_args()
-    if args.connection_report:
+    if args.connection_report or args.entry_report:
         if args.live_connection:
             parser.error("--live-connection requires --exe")
-        rows = load_rows(args.connection_report.read_text(encoding="utf-8"))
-        check_connection(rows, 0, (1 << 64) - 1, "Offline")
+        rows = load_rows((args.connection_report or args.entry_report).read_text(encoding="utf-8"))
+        check = check_connection if args.connection_report else check_live_entries
+        check(rows, 0, (1 << 64) - 1, "Offline")
         return
     validate_reads(run_controls(args.exe))
     # Bound all dynamic fields using the same host clock as the child.
@@ -564,12 +739,18 @@ def main():
     earliest = now() if now is not None else 0
     rows = run_controls(args.exe, "--translation-observation-json")
     check_walks(rows, earliest, now() if now is not None else (1 << 64) - 1)
+    earliest = now() if now is not None else 0
+    rows = run_controls(args.exe, "--permission-entry-json")
+    check_entries(rows, earliest, now() if now is not None else (1 << 64) - 1)
     if args.live_connection:
         if now is None:
             parser.error("--live-connection requires Windows")
         earliest = now()
         rows = run_controls(args.exe, "--live-connection-json")
         check_connection(rows, earliest, now(), "Live")
+        earliest = now()
+        rows = run_controls(args.exe, "--live-entry-json")
+        check_live_entries(rows, earliest, now(), "Live")
 
 
 if __name__ == "__main__":

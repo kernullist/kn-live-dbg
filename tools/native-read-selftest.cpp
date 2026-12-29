@@ -130,6 +130,7 @@ namespace
 
 #include "image-permission-selftest.h"
 #include "image-root-selftest.h"
+#include "image-entry-selftest.h"
 #include "native-connection-selftest.h"
 
 int main(int argc, char** argv)
@@ -138,9 +139,23 @@ int main(int argc, char** argv)
     {
         return native_connection_tests::Run();
     }
+    if (argc == 2 && std::string(argv[1]) == "--live-entry-json")
+    {
+        return native_connection_tests::Run(true);
+    }
     const bool permissionJson = argc == 2 && std::string(argv[1]) == "--permission-json";
     const bool rootJson = argc == 2 && std::string(argv[1]) == "--permission-root-json";
     const bool walkJson = argc == 2 && std::string(argv[1]) == "--translation-observation-json";
+    const bool entryJson = argc == 2 && std::string(argv[1]) == "--permission-entry-json";
+    if (argc == 1 || entryJson)
+    {
+        ImageEntrySelfTest(entryJson);
+        if (entryJson)
+        {
+            std::cerr << "entry pair controls: " << Checks << " checks, " << Failures << " failures\n";
+            return Failures == 0 ? 0 : 1;
+        }
+    }
     if (argc != 1 && !permissionJson && !rootJson && !walkJson)
     {
         return 2;

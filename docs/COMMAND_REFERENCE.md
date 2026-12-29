@@ -10140,8 +10140,9 @@ have a null `collector_succeeded`. Check `stopped` and `reason`.
 
 On development main, find `coverage.image_permissions` in private KMON
 events. Decode the evidence string `image_permission_queries_json` once.
-Scans that request a detailed walk use `kn.image_permission_queries.v3`.
-Without such a request, process scans with the recheck policy use
+Paired scans use `kn.image_permission_queries.v4` on both ABI 17 paths.
+Earlier single-response scans with a detailed walk use `kn.image_permission_queries.v3`.
+Without such a request, earlier process scans with the recheck policy use
 `kn.image_permission_queries.v2`, including early stops. Current-root
 scans without the extension and older process reports use
 `kn.image_permission_queries.v1`. The [scan](ARCHITECTURE.md#kmon-image-permission-observations)
@@ -10152,7 +10153,19 @@ on the operation ID alone.
 * Check `root_source`, `connection_epoch`, `lookup`, `creation_read` and
   `stopped` first. A partial creation read cannot qualify the process.
   `current_per_call` uses no process lookup.
-* In v2 and process-root v3 reports inspect each page's `process_recheck`. A null value means
+* In v4, compare `translation_calls` with `translation_limit`. The limit
+  is four calls per slice. A successful first call normally consumes two
+  slots including the recheck. `entry_recheck=null` means the second
+  call did not run. Inspect its own transport, walk and validation
+  fields when present. `entry_pairs_matched` counts equal pairs before
+  process qualification. It can exceed the number of decisions.
+* `entry_recheck.result` can indicate `matched`, `entry_changed`,
+  `root_changed`, `inconsistent_reply`, `unavailable`, `cancelled` or
+  `source_changed`. Even unchanged permission summaries can accompany
+  different raw entries. An entry mismatch leaves `candidate=null`.
+  Treat a match as two observations of the same mapping. The report
+  cannot rule out an intervening change or reconstruct the raw values.
+* In process-root reports from v2 onward inspect `process_recheck`. A null value means
   there was no follow-up check. `object_changed` or `root_changed` stops
   before another creation read. The lookup and creation receipts keep
   their own status domains. Even `matched` can precede a late cancellation
@@ -10176,12 +10189,13 @@ on the operation ID alone.
   can reach a work limit exactly at the end and detect the wrap on its
   next visit. Paging attributes alone cannot show that code ran.
 
-For v3, a successful transport delivers a receipt. Check
-`walk_receipt_requested` and `walk_receipt` on each page. A null receipt
+For v3 and v4, check `walk_receipt_requested` and `walk_receipt` on
+each translation, including any second call. A null receipt
 means the client lacks a usable status record. A valid record can still
 have no entries if the operation failed before reading. The slice flag
 `entry_read_status_available` requires at least one reported read for
-every checked page and at least one checked page.
+every translation and at least one checked page. The older ABI 17
+contract can provide two matching replies without per-entry status.
 
 | Inside `walk_receipt` | Interpretation |
 | --- | --- |
@@ -10204,6 +10218,8 @@ on the original contract or `kn.native_connection_test.v2` with detailed walks.
 The `trials` array records independent close attempts. A false `completed`
 marks a local refusal before submission. An `overlap` records intersecting
 caller intervals. One can occur without the other.
+The same lab runs `--live-entry-json` separately. Replay those six
+private lines with `python -I -B tools/test-native-read.py --entry-report <path>`.
 
 <a id="process-lookup-replies"></a>
 

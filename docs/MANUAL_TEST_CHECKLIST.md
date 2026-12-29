@@ -107,6 +107,14 @@ the second valid reply without a decision and retry at 4,096. When the
 connection changes after a successful recheck, the page still cannot be
 used. Verify detached rechecks are classified as private.
 
+The default suite also checks 15 `--permission-entry-json` reports
+through the [paired scanner](ARCHITECTURE.md#comparing-two-native-image-translations).
+Keep the four-call ceiling even when a first call fails. Check a
+changed raw entry with identical derived rights, missing mapping
+outputs, mismatched summaries and a changed process root after a
+matching pair. All must withhold the affected decision. The five-level
+and large-page cases here use simulated replies.
+
 <a id="native-connection-lab"></a>
 
 **Optional native connection lab**
@@ -129,6 +137,15 @@ For the reserved page require Win32 error 998 on the original contract.
 With the extension require a delivered failure receipt with NTSTATUS
 `0xC0000005` and a full prefix of successful reads on this fixture.
 Check that an older client still takes the original path on the new driver.
+
+Check the `Live paired translations passed` line as well. The separate
+`--live-entry-json` mode observes two locked private data pages and a
+reserved page. The protection trial changes only the second page to
+read-only and checks restoration with `VirtualQuery`. Cancellation,
+replacement and resume use the untouched first page. Require both
+replies on the changed page to be valid, a writable to read-only
+transition, `entry_changed` and no decision. Keep the six private
+JSON lines together for `--entry-report` replay.
 
 For offline replay, capture the probe's `--live-connection-json` output
 privately as UTF-8 and check its exit code before running

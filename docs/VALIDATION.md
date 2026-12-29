@@ -38569,3 +38569,69 @@ batches and 1,792 residence schedules. Two saved writer fixtures passed
 28,137 controls and 54,339 replay checks. The public-content suite
 passed 186 tests. Ordered background collection, rotation, physical
 LA57 and ASan remain unverified.
+
+## Paired image translations on 2026-12-29
+
+**Actual device.** On Windows 11 x64 build 28000.3782 with test signing,
+VBS and memory integrity, the [owned page test](../tools/native-connection-selftest.h)
+ran the same [paired scanner](ARCHITECTURE.md#comparing-two-native-image-translations)
+as the image path. It translated the caller's locked, non-executable
+data and one reserved page. The process supplied its current root on
+each call. No driver write mode, trust setting or boot option changed.
+The WDK test signer matched on both images. The untrusted test root
+left Authenticode at `UnknownError`. These are test configurations.
+
+| Final x64 probe with each ABI 17 driver | Saved sets | Reports | Translation calls | Reported entry reads | Protection changes withheld |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Detailed reply | 3 | 18 | 39 | 156 | 3 |
+| Original reply | 3 | 18 | 39 | unavailable | 3 |
+
+Each six-report set used 13 calls. Two pairs matched on writable NX
+pages. A first translation failed on the reserved page. The detailed
+contract retained four successful entry reads with a failing walk.
+The original contract returned Win32 998. On the second committed page
+the probe changed protection to read-only between translations. Both
+replies were valid, the write bit changed and the comparison reported
+`entry_changed` with a null decision. The probe restored the Windows
+protection and verified `PAGE_READWRITE` with `VirtualQuery`. Separate
+cases cancelled or replaced the connection after the second call and
+kept the retry offset. A new epoch then produced a matching pair.
+No data page entered the candidate queue.
+
+The [reader](../tools/test-native-read.py) checked each saved set
+against the launch and return ticks and replayed it offline. Each
+rejected 14 changes. Two accompanying close tests observed 16 completed
+calls and 16 overlapping caller intervals each. The integrated Python
+`--live-connection` command passed separately with the detailed driver.
+Its six reports are outside the table. All five temporary services,
+including two development runs, stopped and were removed. Both live
+commands then returned 1, device open error 2 and empty stdout.
+
+**Review correction.** In three early runs, after restoring Win32
+protection on the first page the following translations still reported
+a clear write bit. The independent checker rejected those runs. The
+fixture now isolates the protection change on the second page and keeps
+the subsequent controls on the untouched first page. The observations
+alone do not explain the difference. Another review added explicit
+checks for two unpopulated mapping outputs and conflicting derived
+permissions.
+
+**Simulation and regression.** `tools/validate-native-read.ps1` passed
+2,192 native controls, 14 read reports and the earlier 11 permission,
+14 process-root and seven detailed-walk reports. The [new fixture](../tools/image-entry-selftest.h)
+passed 229 controls. All 15 reports passed the independent reader,
+which rejected 25 alterations and 2,232 individual omissions. The
+fixture covered an upper-level change, a changed entry with equal
+derived permissions, partial reads, a changed process root after a
+matching pair and simulated five-level large pages. The Release x64
+controller passed 581 console, 114 timeline, 127 image-read and 3,116
+command checks. Record replay passed 27,172 checks across 12 trials.
+The public-content suite passed 186 tests and all 36 saved reports
+were flagged as private.
+
+The final device probe SHA-256 was
+`e0fa6aba02f2fa6487bd39fe61f0e2638cd8547e4143acf05f1a30d764012eb7`.
+These tests do not establish production trust, continuous mapping
+stability, effective CPU access, execution, real five-level paging,
+large pages, physical read errors or the full KMON image workload.
+ASan remains unverified.
