@@ -1,6 +1,8 @@
 #include "KernelMonitor.h"
 #include "../shared/KnLiveDbgIoctl.h"
 #include "KmonImageTestSupport.h"
+#include "KmonCandidateTestSupport.h"
+#include "HiddenProcessReads.h"
 #include "ImagePermissionObservations.h"
 #include "KmonWriterRuntime.h"
 #include "KmonOwnedThreadState.h"
@@ -3738,6 +3740,49 @@ static std::wstring DiagnosticTraceJson(const KmonDiagnosticTrace& trace, const 
 
 // Exercise the real consumer with one producer, known byte content and no
 // collector workers. Only test-owned files can be opened or rotated.
+namespace
+{
+    // Supply fixed discovery publications for the three CID-only inputs.
+    // No Windows inventory APIs or device reads run in this fixture.
+    void SetCandidateRecordingInputs(HiddenProcessScanResult& result)
+    {
+        auto& d = result.Discovery;
+        d.Measured = d.KernelComplete = d.SpiComplete = d.ToolhelpComplete = d.HandlesComplete = d.CidComplete = true;
+        d.Observed = 4;
+        d.Reserved = d.ReservedByMask[7] = 1;
+        d.CidPids = d.Candidates = d.EligibleByMask[8] = 3;
+        ObservationSourceCapabilities caps;
+        caps.SourceId = L"synthetic-candidate-recording";
+        caps.Consistency = L"synthetic_non_atomic";
+        auto log = std::make_shared<HiddenProcessReadLog>(caps, result.Scheduling.SourceEpoch, false);
+        log->Budget.Begin([]() -> uint64_t
+        {
+            return 0;
+        }, nullptr);
+        const auto add = [&](ProcessInventoryKind kind, ProcessReadPhase phase, uint64_t published)
+        {
+            auto& row = log->Inventories.emplace_back();
+            row.Kind = kind;
+            row.Phase = phase;
+            row.CollectorSucceeded = row.CollectorComplete = true;
+            row.Observed = row.Published = published;
+        };
+        add(ProcessInventoryKind::SystemInformation, ProcessReadPhase::Discovery, 1);
+        add(ProcessInventoryKind::Toolhelp, ProcessReadPhase::Discovery, 1);
+        add(ProcessInventoryKind::HandleOwners, ProcessReadPhase::Discovery, 0);
+        add(ProcessInventoryKind::Cid, ProcessReadPhase::Discovery, 3);
+        auto& cid = log->Inventories.back().Cid.emplace();
+        cid.Setup = ProcessCidSetup::Ready;
+        auto& attempt = cid.Begin();
+        attempt.Outcome = ProcessCidOutcome::Complete;
+        attempt.Counts = ProcessCidCounts{5, 4, 1, 0, true};
+        add(ProcessInventoryKind::SystemInformation, ProcessReadPhase::Comparison, 1);
+        add(ProcessInventoryKind::Toolhelp, ProcessReadPhase::Comparison, 1);
+        log->Budget.Finish();
+        result.ReadLog = std::move(log);
+    }
+}
+
 bool KmonRecordEventSelfTest(std::wstring* diagnostics)
 {
     if (!diagnostics) { return false; }
@@ -3775,6 +3820,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
 
     bool passed = false;
     std::wstring liveSourceCases;
+    std::wstring candidateSessions;
     std::wstring results;
     try
     {
@@ -4339,6 +4385,53 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             require(retained != repeated.end() && std::count_if(repeated.begin(), repeated.end(), isEnd) == 1 &&
                 retained->Sequence == it->Sequence && retained->Evidence == it->Evidence, "end-same-receipt");
         }
+        for (bool faults : {false, true})
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            const auto directory = root / (faults ? L"candidate-partial" : L"candidate-measured");
+            const auto path = KmonCandidateLogTest::Open(run, directory.wstring(), false);
+            require(!path.empty(), "candidate-private-log");
+            run.WatchPids.insert(71);
+            auto& scheduler = KmonCandidateLogTest::Scheduler(run);
+            if (faults)
+            {
+                scheduler.NoteMiss(HiddenProcessHintScan::NoDevice);
+            }
+            auto batches = BuildHiddenProcessRecordingFixture(scheduler, faults);
+            for (auto& batch : batches)
+            {
+                SetCandidateRecordingInputs(batch);
+                KmonCandidateLogTest::Publish(run, batch);
+            }
+            require(run.Stop(nullptr) && run.LogHandle == INVALID_HANDLE_VALUE, "candidate-stop");
+            const auto bytes = read(path);
+            const auto saved = directory / L"saved.jsonl";
+            std::wstring error;
+            require(!bytes.empty() && bytes.size() <= 256 * 1024 &&
+                run.SaveTo(saved.wstring(), &error) && read(saved) == bytes, "candidate-save");
+            const auto rows = run.Recent(0, false);
+            require(rows.size() >= 3 && run.EventsLogged.load() == rows.size() &&
+                run.LogBytesWritten.load() == bytes.size() && !run.LogRotations.load(), "candidate-counts");
+            for (size_t i = 0; i < batches.size(); ++i)
+            {
+                const auto& row = rows[i];
+                const auto& batch = batches[i];
+                require(row.Kind == L"coverage.process_reads" && row.Sequence == i + 1 &&
+                    row.Evidence.at(L"display_suppressed") == L"true" &&
+                    row.Evidence.at(L"candidate_batch_json") == BuildHiddenProcessBatchJson(batch.Scheduling) &&
+                    row.Evidence.at(L"candidate_outcomes_json") == BuildHiddenProcessOutcomesJson(batch),
+                    "candidate-published");
+            }
+            require(run.Stop(nullptr) && read(path) == bytes, "candidate-second-stop");
+            if (!candidateSessions.empty())
+            {
+                candidateSessions += L",";
+            }
+            candidateSessions += L"{\"faults\":" + std::wstring(faults ? L"true" : L"false") +
+                L",\"events\":" + std::to_wstring(rows.size()) + L",\"sha256\":" + digest(bytes) +
+                L",\"jsonl_hex\":\"" + hex(bytes) + L"\"}";
+        }
         const auto trial = [&](const std::wstring& name, size_t count)
         {
             const bool stopped = name == L"stop_open" || name == L"stop_closed";
@@ -4530,6 +4623,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
     *diagnostics = L"{\"schema\":\"kn.record_events_test.v1\",\"clock_domain\":\"collector_steady_us\","
         L"\"driver_loaded\":false,\"passed\":" + std::wstring(passed ? L"true" : L"false") +
         L",\"live_sources\":[" + liveSourceCases + L"]" +
+        L",\"candidate_sessions\":[" + candidateSessions + L"]" +
         L",\"trials\":[" + results + L"]}";
     return passed;
 }

@@ -395,6 +395,7 @@ private:
     friend bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& imageMode);
     friend bool KmonPageReportingSelfTest(std::wstring* diagnostics);
     friend bool KmonRecordEventSelfTest(std::wstring* diagnostics);
+    friend struct KmonCandidateLogTest;
     friend bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics);
@@ -541,6 +542,7 @@ private:
         uint64_t rootCr3 = 0,
         uint64_t rootCreateTime = 0);
     void ScanHiddenProcesses(const KmonDiscoveryStep* step = nullptr);
+    void RecordProcessCoverage(const HiddenProcessScanResult& result, uint64_t timestamp);
     void ReportProcessHints(HiddenProcessHintScan scan);
     void ScanConcealedUserProcess(uint32_t pid, uint64_t eprocess, uint64_t createTime, const std::wstring& image);
     void ScanUserExecutionEvidence(

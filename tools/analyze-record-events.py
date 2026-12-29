@@ -1,6 +1,7 @@
 """Replay private consumer stage clocks, queue outcomes and synthetic JSONL bytes."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -849,6 +850,64 @@ def live_log(path):
     return dict(schema="kn.kmon_live_sources.v1", receipt_sha256=digest.hexdigest(), checks=oracle.checks, **report)
 
 
+def candidate_cases(oracle, cases):
+    gaps = runpy.run_path(str(Path(__file__).with_name("analyze-candidate-gaps.py")))
+    oracle.check(type(cases) is list and len(cases) == 2, "both candidate sessions")
+    results = []
+    operations = set()
+    expected = ["coverage.process_reads"] * 2 + ["coverage.pipeline", "coverage.process_session_end"]
+    for faults, case in zip((False, True), cases):
+        oracle.check(type(case) is dict and set(case) == {"faults", "events", "sha256", "jsonl_hex"}
+                     and case["faults"] is faults and live_count(case["events"]), "candidate fixture identity")
+        encoded = case["jsonl_hex"]
+        oracle.check(type(encoded) is str and 0 < len(encoded) <= 512 * 1024, "candidate file bound")
+        raw = bytes.fromhex(encoded)
+        oracle.check(raw.hex() == encoded and hashlib.sha256(raw).hexdigest() == case["sha256"],
+                     "candidate log digest")
+        report = gaps["read_session"](io.BytesIO(raw), len(raw), require_initial_revisit=True, require_outcomes=True)
+        rows = [gaps["decode"](line.decode("utf-8")) for line in io.BytesIO(raw)]
+        oracle.check(len(rows) == case["events"] == 4 and [row["seq"] for row in rows] == [1, 2, 3, 4]
+                     and [r["kind"] for r in rows] == expected and rows[2]["evidence"]["final_drain"] == "true"
+                     and all(row["evidence"]["display_suppressed"] == "true" for row in rows), "candidate file order")
+        for key in ("boot_id", "session_id"):
+            bindings = [row["evidence"][key] for row in rows]
+            oracle.check(all(type(x) is str and x for x in bindings) and len(set(bindings)) == 1,
+                         "consistent candidate recording context")
+        for i, row in enumerate(rows[:2]):
+            fields = row["evidence"]
+            b = gaps["evidence"](fields, "candidate_batch_json")
+            reads = gaps["evidence"](fields, "process_reads_json")
+            d = gaps["evidence"](fields, "discovery_json")
+            closed = gaps["evidence"](fields, "candidate_outcomes_json")["completed"]
+            timed = 2 - i if faults else 3
+            oracle.check(reads["source_id"] == "synthetic-candidate-recording"
+                         and reads["consistency"] == "synthetic_non_atomic" and reads["allow_residency_changes"] is False
+                         and reads["payload_exported"] is False and reads["receipts"] is None
+                         and all(live_count(reads[k]) and not reads[k] for k in ("recorded", "refused", "invoked", "accepted", "lookups"))
+                         and reads["operation_id"] not in operations and d["observed"] == 4
+                         and d["eligible_by_mask"][8] == 3 and d["reserved_by_mask"][7] == 1,
+                         "synthetic candidate discovery")
+            operations.add(reads["operation_id"])
+            oracle.check(b["batch"] == i + 1 and b["started_ms"] == b["finished_ms"] == 0
+                         and b["candidates"] == b["attempted"] == b["completed_boundaries"] == 3
+                         and b["timed_successes"] == closed["discrepancy"] == timed
+                         and closed["identity_unavailable"] == 3 - timed
+                         and b["success_revisits"] == i * timed, "controlled boundary outcomes")
+        b, g, v = report["batches"], report["gaps"], report["initial_revisit"]
+        oracle.check(b["batch_rows"] == b["outcomes"]["rows"] == 2 and b["outcomes"]["boundaries"] == 6
+                     and b["candidate_slots"] == 6 and b["candidate_ms"] == 3 * g["cutoff_ms"]
+                     and g["no_device"] == int(faults) and g["no_inventory"] == g["failed"] == g["incomplete"] == 0,
+                     "candidate session accounting")
+        oracle.check(v["retained"] == 3 and v["waiting_for_first"] == v["observed_once"] == int(faults)
+                     and v["revisited"] == (1 if faults else 3) and v["passed"] == b["outcomes"]["passed"] == (not faults),
+                     "positive and partial candidate sessions")
+        results.append(dict(status=g["status"], events=len(rows), sha256=report["receipt_sha256"],
+                            boundaries=b["outcomes"]["boundaries"], candidate_ms=b["candidate_ms"],
+                            first=b["first"], revisit=b["revisit"], revisited=v["revisited"],
+                            outcomes_passed=b["outcomes"]["passed"], revisit_passed=v["passed"]))
+    return results
+
+
 def analyze(data, *, analysis_budgets=None, mixed_page_limit=384, mixed_requests=1, writer_first=False):
     oracle = CHECK["Oracle"]()
     fixture = data["schema"] == "kn.record_events_test.v1"
@@ -860,6 +919,8 @@ def analyze(data, *, analysis_budgets=None, mixed_page_limit=384, mixed_requests
         result = dict(checks=0, all_receipts_present=True, trials=[fixture_trial(oracle, t) for t in trials])
         if "live_sources" in data:
             result["live_sources"] = live_cases(oracle, data["live_sources"])
+        if "candidate_sessions" in data:
+            result["candidate_sessions"] = candidate_cases(oracle, data["candidate_sessions"])
         oracle.check(trials[0]["saved_sha256"] == trials[1]["saved_sha256"] and
                      trials[2]["saved_sha256"] == trials[3]["saved_sha256"],
                      "same retained bytes with logging enabled and disabled")
@@ -895,13 +956,15 @@ def main():
                         help="require drain and admission counts in both fixture schedules or the terminal log row")
     parser.add_argument("--require-live-sources", action="store_true",
                         help="require both timeline source controls in a record-events fixture")
+    parser.add_argument("--require-candidate-sessions", action="store_true",
+                        help="require both private candidate recording controls in a record-events fixture")
     parser.add_argument("--require-complete", action="store_true",
                         help="exit 3 if any raw page receipts are missing")
     args = parser.parse_args()
     if args.max_drain_gap_us is not None and not live_count(args.max_drain_gap_us):
         parser.error("--max-drain-gap-us requires an unsigned 64-bit value")
     if args.live_log:
-        if args.require_live_sources or args.require_complete:
+        if args.require_live_sources or args.require_candidate_sessions or args.require_complete:
             parser.error("fixture requirements cannot be used with --live-log")
         report = live_log(args.live_log)
         if args.require_driver_counters and not has_driver_counters(report):
@@ -929,6 +992,8 @@ def main():
         raise ValueError("admission controls unavailable")
     if args.require_live_sources and "live_sources" not in result:
         raise ValueError("timeline controls unavailable")
+    if args.require_candidate_sessions and "candidate_sessions" not in result:
+        raise ValueError("candidate recording controls unavailable")
     met = apply_drain_budget(result.get("live_sources"), args.require_drain_timing, args.max_drain_gap_us)
     result.update(receipt_sha256=hashlib.sha256(raw).hexdigest(), binary_sha256=binary)
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))

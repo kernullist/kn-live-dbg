@@ -1547,15 +1547,30 @@ std::wstring BuildHiddenProcessTurnoverFixture()
     return json.str();
 }
 
-bool SeedHiddenProcessSessionFixture(HiddenProcessScheduler& scheduler)
+std::array<HiddenProcessScanResult, 2> BuildHiddenProcessRecordingFixture(HiddenProcessScheduler& scheduler, bool faults)
 {
     Source source;
     source.Now = source.Pause = source.Cost = source.ComparisonCost = 0;
     auto values = Candidates(3);
-    source.Failed = {102};
-    const auto first = Run(scheduler, source, values);
-    source.Failed.insert(100);
-    const auto last = Run(scheduler, source, values);
+    if (faults)
+    {
+        source.Failed.insert(102);
+    }
+    std::array<HiddenProcessScanResult, 2> results;
+    results[0] = Run(scheduler, source, values);
+    if (faults)
+    {
+        source.Failed.insert(100);
+    }
+    results[1] = Run(scheduler, source, values);
+    return results;
+}
+
+bool SeedHiddenProcessSessionFixture(HiddenProcessScheduler& scheduler)
+{
+    const auto batches = BuildHiddenProcessRecordingFixture(scheduler, true);
+    const auto& first = batches[0];
+    const auto& last = batches[1];
     return first.Scheduling.Batch == 1 && !first.Scheduling.Turnover.Compared &&
         !first.Scheduling.SuccessRevisits && first.Scheduling.TimedSuccesses == 2 &&
         last.Scheduling.OpenHistories == 1 && last.Scheduling.WaitingForFirst == 1 &&

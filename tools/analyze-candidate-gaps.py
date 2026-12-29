@@ -596,49 +596,55 @@ class BatchCheck:
         return r
 
 
+def read_session(stream, size, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False):
+    require(count(size) and size <= 256 << 20)
+    receipt = None
+    batches = BatchCheck(require_outcomes) if require_batches or require_outcomes else None
+    digest = hashlib.sha256()
+    offset = line = 0
+    while raw := stream.readline((8 << 20) + 1):
+        offset += len(raw)
+        line += 1
+        require(offset <= 256 << 20 and len(raw) <= 8 << 20 and raw.endswith(b"\n"))
+        digest.update(raw)
+        row = decode(raw.decode("utf-8-sig" if line == 1 else "utf-8"))
+        require(type(row) is dict and type(row["kind"]) is str and count(row["seq"]) and row["seq"] > 0)
+        if batches and row["kind"] == "coverage.process_reads":
+            require(receipt is None)
+            batches.add(row)
+        if row["kind"] != "coverage.process_session_end":
+            continue
+        fields = row["evidence"]
+        require(receipt is None and type(fields) is dict and type(fields["session_end_json"]) is str
+                and type(fields["candidate_gaps_json"]) is str)
+        receipt = analyze(decode(fields["session_end_json"]), decode(fields["candidate_gaps_json"]), limit)
+        if "candidate_revisits_json" in fields:
+            require(type(fields["candidate_revisits_json"]) is str)
+            visits = decode(fields["candidate_revisits_json"])
+            receipt["initial_revisit"] = check_revisits(receipt, visits)
+            receipt["revisits"] = visits
+        elif require_initial_revisit:
+            receipt["initial_revisit"] = dict(status="missing", retained=None, waiting_for_first=None,
+                                              observed_once=None, revisited=None, passed=False)
+        require(receipt["end"]["batch"] or any(receipt["gaps"][k] for k in ("no_device", "no_inventory", "failed")))
+        receipt.update(line=line, sequence=row["seq"])
+    require(offset == size)
+    require(receipt is not None)
+    if batches:
+        receipt["batches"] = batches.finish(receipt)
+    receipt["receipt_sha256"] = digest.hexdigest()
+    return receipt
+
+
 def live_log(path, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
     require(path.is_file())
-    receipt = None
-    batches = BatchCheck(require_outcomes) if require_batches or require_outcomes else None
-    digest = hashlib.sha256()
-    offset = line = 0
     with path.open("rb") as stream:
         before = version(os.fstat(stream.fileno()))
-        require(before[2] <= 256 << 20)
-        while raw := stream.readline((8 << 20) + 1):
-            offset += len(raw)
-            line += 1
-            require(offset <= 256 << 20 and len(raw) <= 8 << 20 and raw.endswith(b"\n"))
-            digest.update(raw)
-            row = decode(raw.decode("utf-8-sig" if line == 1 else "utf-8"))
-            require(type(row) is dict and type(row["kind"]) is str and count(row["seq"]) and row["seq"] > 0)
-            if batches and row["kind"] == "coverage.process_reads":
-                require(receipt is None)
-                batches.add(row)
-            if row["kind"] != "coverage.process_session_end":
-                continue
-            fields = row["evidence"]
-            require(receipt is None and type(fields) is dict and type(fields["session_end_json"]) is str
-                    and type(fields["candidate_gaps_json"]) is str)
-            receipt = analyze(decode(fields["session_end_json"]), decode(fields["candidate_gaps_json"]), limit)
-            if "candidate_revisits_json" in fields:
-                require(type(fields["candidate_revisits_json"]) is str)
-                visits = decode(fields["candidate_revisits_json"])
-                receipt["initial_revisit"] = check_revisits(receipt, visits)
-                receipt["revisits"] = visits
-            elif require_initial_revisit:
-                receipt["initial_revisit"] = dict(status="missing", retained=None, waiting_for_first=None,
-                                                  observed_once=None, revisited=None, passed=False)
-            require(receipt["end"]["batch"] or any(receipt["gaps"][k] for k in ("no_device", "no_inventory", "failed")))
-            receipt.update(line=line, sequence=row["seq"])
-        require(offset == before[2] and before == version(os.fstat(stream.fileno())) == version(path.stat()))
-    require(receipt is not None)
-    if batches:
-        receipt["batches"] = batches.finish(receipt)
-    receipt["receipt_sha256"] = digest.hexdigest()
+        receipt = read_session(stream, before[2], limit, require_initial_revisit, require_batches, require_outcomes)
+        require(before == version(os.fstat(stream.fileno())) == version(path.stat()))
     return receipt
 
 

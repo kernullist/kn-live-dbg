@@ -650,12 +650,83 @@ def check_live_fixture(oracle, data, report):
     reject(oracle, lambda: M["live_cases"](Oracle(), wrong), "source labels cannot grant ring provenance")
 
 
+def check_candidate_fixture(oracle, data, report):
+    cases = data["candidate_sessions"]
+    result = report["candidate_sessions"]
+    oracle.check([(r["status"], r["boundaries"], r["first"], r["revisit"], r["revisited"],
+                   r["outcomes_passed"], r["revisit_passed"]) for r in result] ==
+                 [("measured", 6, 3, 3, 3, True, True), ("partial", 6, 2, 1, 1, False, False)],
+                 "preserve positive and missing-device controls")
+    read = M["candidate_cases"]
+    for bad in (cases[:1], cases[::-1], cases + cases[:1], [], None):
+        reject(oracle, lambda: read(Oracle(), bad), "candidate session set")
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "candidates.jsonl"
+        for index, case in enumerate(cases):
+            raw = bytes.fromhex(case["jsonl_hex"])
+            path.write_bytes(raw)
+            proc = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT.with_name("analyze-candidate-gaps.py")),
+                                   "--live-log", str(path), "--require-outcomes", "--require-initial-revisit"],
+                                  capture_output=True, timeout=60)
+            parsed = json.loads(proc.stdout)
+            oracle.check(proc.returncode == (3 if index else 0) and not proc.stderr
+                         and parsed["receipt_sha256"] == result[index]["sha256"]
+                         and parsed["batches"]["candidate_ms"] == result[index]["candidate_ms"],
+                         "closed candidate bytes with the independent file reader")
+            for key, bad in (("events", True), ("faults", index), ("sha256", "0" * 64),
+                             ("jsonl_hex", case["jsonl_hex"] + " "), ("jsonl_hex", "01" * 262145)):
+                edited = cases.copy()
+                edited[index] = dict(case, **{key: bad})
+                reject(oracle, lambda: read(Oracle(), edited), "invalid candidate receipt")
+
+            def reject_lines(lines):
+                changed = b"".join(json.dumps(row).encode() + b"\n" for row in lines)
+                edited = cases.copy()
+                edited[index] = dict(case, events=len(lines), jsonl_hex=changed.hex(),
+                                     sha256=hashlib.sha256(changed).hexdigest())
+                reject(oracle, lambda: read(Oracle(), edited), "altered candidate log with a new digest")
+
+            rows = [json.loads(line) for line in raw.splitlines()]
+            for i in range(4):
+                reject_lines(rows[:i] + rows[i + 1:])
+            reject_lines(rows + rows[-1:])
+            for i, key, bad in ((2, "final_drain", "false"), (1, "session_id", "changed"),
+                                (3, "boot_id", "changed"), (0, "display_suppressed", "false")):
+                edited = deepcopy(rows)
+                edited[i]["evidence"][key] = bad
+                reject_lines(edited)
+            for name in ("candidate_outcomes_json", "candidate_batch_json", "inventory_queries_json"):
+                edited = deepcopy(rows)
+                del edited[0]["evidence"][name]
+                reject_lines(edited)
+            for name, key, bad in (("process_reads_json", "invoked", True),
+                                   ("process_reads_json", "source_id", "changed"),
+                                   ("candidate_batch_json", "deferred", 1)):
+                edited = deepcopy(rows)
+                fields = edited[0]["evidence"]
+                fields[name] = json.dumps(dict(json.loads(fields[name]), **{key: bad}))
+                reject_lines(edited)
+            edited = deepcopy(rows)
+            fields = edited[0]["evidence"]
+            outcomes = json.loads(fields["candidate_outcomes_json"])
+            outcomes["completed"]["discrepancy"] -= 1
+            outcomes["completed"]["reconciled"] += 1
+            fields["candidate_outcomes_json"] = json.dumps(outcomes)
+            reject_lines(edited)
+            edited = deepcopy(rows)
+            for name in ("process_reads_json", "process_budget_json", "inventory_queries_json"):
+                edited[1]["evidence"][name] = edited[0]["evidence"][name]
+            reject_lines(edited)
+
+
 def replay(oracle, path):
     raw = path.read_bytes()
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=M["LOAD"]["unique_object"])
     report = M["analyze"](data)
     if "live_sources" in data:
         check_live_fixture(oracle, data, report)
+    if "candidate_sessions" in data:
+        check_candidate_fixture(oracle, data, report)
     fixture = data["schema"] == "kn.record_events_test.v1"
     trials = data.get("trials", data.get("runs"))
     result = subprocess.run([sys.executable, "-B", "-I", str(SCRIPT), "--input", str(path), "--require-complete"],

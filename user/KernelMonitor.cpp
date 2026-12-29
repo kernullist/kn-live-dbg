@@ -10421,6 +10421,18 @@ static std::optional<KmonEvent> KmonCandidateTurnover(const HiddenProcessSchedul
     return event;
 }
 
+void KernelMonitor::RecordProcessCoverage(const HiddenProcessScanResult& result, uint64_t timestamp)
+{
+    if (result.ReadLog)
+    {
+        RecordEvent(KmonProcessReads(*result.ReadLog, result, timestamp));
+    }
+    if (auto change = KmonCandidateTurnover(result.Scheduling, timestamp))
+    {
+        RecordEvent(std::move(*change));
+    }
+}
+
 void KernelMonitor::ReportProcessHints(HiddenProcessHintScan scan)
 {
     if (scan == HiddenProcessHintScan::NoDevice || scan == HiddenProcessHintScan::NoInventory ||
@@ -10562,14 +10574,7 @@ void KernelMonitor::ScanHiddenProcesses(const KmonDiscoveryStep* step)
     GetSystemTimeAsFileTime(&now);
     const uint64_t ts = (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
 
-    if (result.ReadLog)
-    {
-        RecordEvent(KmonProcessReads(*result.ReadLog, result, ts));
-    }
-    if (auto change = KmonCandidateTurnover(result.Scheduling, ts))
-    {
-        RecordEvent(std::move(*change));
-    }
+    RecordProcessCoverage(result, ts);
     for (const HiddenProcessRecord& record : result.Records)
     {
         if (!record.Suspicious && !record.Unverified)

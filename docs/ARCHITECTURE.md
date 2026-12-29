@@ -4304,6 +4304,31 @@ active. Even a matching sum cannot distinguish every reassignment
 between [non-success reasons](VALIDATION.md#candidate-boundary-outcomes-on-2026-12-29).
 Each residence keeps its wait and its place in the time denominator.
 
+### Recording candidate sessions through shutdown
+
+`KernelMonitor::RecordProcessCoverage` publishes the read coverage
+and any turnover event before the scanner handles individual records.
+The [recording controls](../user/KmonCandidateTestSupport.h) submit
+controlled results at this same boundary on a fresh, inactive monitor.
+They use the private writer, event ring and normal stop path. Neither
+the watch list nor a suppressed display removes the coverage rows.
+Stopping closes the log after the final pipeline and candidate session
+events. The fixture compares its bytes with a saved ring snapshot and
+checks that stopping again leaves those bytes intact.
+
+The [fixture reader](../tools/analyze-record-events.py) checks a fixed
+four-event order, a consistent boot and session, distinct operations
+and known inputs. It feeds the decoded file bytes through the same
+bounded [session reader](../tools/analyze-candidate-gaps.py) used with
+closed on-disk logs. The file reader also compares file identity, size
+and modification time before and after the read. The synthetic schedule
+starts at tick zero. Its stop time comes from the host clock, so the
+resulting candidate time has no performance interpretation. The
+[device trials](VALIDATION.md#candidate-recording-through-shutdown-on-2026-12-29)
+separately compared fields before publication with the private files.
+Worker scheduling, concurrent producers and file rotation remain outside
+these controls.
+
 ### KMON collection across timeline clears
 
 On development main, a timeline position used by KMON consists of

@@ -307,6 +307,19 @@ flag. Keep a separate control that moves one termination to another
 termination reason without changing either total. Check the original
 file digest and source evidence for that case.
 
+- Run `tools/analyze-record-events.py --exe $exe --require-complete --require-candidate-sessions`.
+  Replay the original private fixture with `tools/test-record-events.py --input`.
+  Require two suppressed read rows, a final pipeline row and a single
+  candidate end per file. Check three initial revisits in the measured
+  control and one in the partial control. Verify that changing a reason
+  and updating the digest still fails the known schedule.
+- For a separate device trial, save the eight input fields per scan
+  before recording and compare with the closed private file. Verify the
+  ring copy, byte counts, ACL, encryption, second stop and service cleanup.
+  Check the [independent gates](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session)
+  separately. A complete set of terminating outcomes can pass the outcome
+  check with zero active visits. Track worker and rotation tests separately.
+
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check
 `kmon-lifecycle-regression` for full queues and eviction at the fence.

@@ -38479,3 +38479,56 @@ simulation. The x64 Release suite passed 455 policy, 1,552 scheduler,
 581 console, 114 timeline, 127 image read and 3,116 command checks.
 Event replay passed 27,147 checks in 12 trials and the public-content
 suite passed 186 tests. ASan remains unverified.
+
+## Candidate recording through shutdown on 2026-12-29
+
+**Local device and private files.** Two local test runners linked the
+Release x64 product objects on Windows 11 build 28000.3782 with VBS and
+memory integrity. They ran the read-only scanner three times each, then
+used the [KMON recording path](ARCHITECTURE.md#recording-candidate-sessions-through-shutdown)
+and stopped twice. Both temporary services used the same test-signed
+ABI 17 driver. The signer matched, with Authenticode status `UnknownError`.
+Both services stopped and were removed. Production trust remains open.
+
+Before publication, the runners hashed the read, discovery, reservation,
+batch, outcome, budget, supplement and inventory JSON strings in order,
+each followed by LF and encoded as UTF-16LE. Independent reconstruction
+from the two private ACL and EFS logs matched all six digests covering
+48 fields. Each log had three suppressed reads, a final pipeline event
+and one session end. A second stop left it unchanged. Both ring snapshots
+matched the corresponding files byte for byte, including the file digest
+and all four CLI results.
+
+| Local session | Bytes | Incomplete discovery / scans | Charged calls | CID published / withheld | Candidate-ms | Batch / outcome exit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 166,870 | 0 / 3 | 232,476 | 882 / 0 | 7,320 | 0 / 0 |
+| 74 test thread cycles | 169,375 | 2 / 3 | 327,848 | 294 / 420 | 9,372 | 3 / 3 |
+
+The baseline establishes a positive `--require-outcomes` result on
+a closed device recording. Two CID collectors reached their call limit
+during turnover. In **each** session, all 36 completed pairs showed
+both termination signs. All 12 initial candidates were still waiting
+for a first success. Adding `--require-initial-revisit` or a 60,000 ms
+limit to `--require-outcomes` returned 3 in both sessions. The wait
+requirement includes first coverage. This does not establish waits over
+60 seconds. These direct trials did not start the background worker or
+exercise concurrent publication, file rotation or a game workload.
+
+**Controlled inputs.** The controller recorded two four-event private
+files with the real writer and synthetic schedules. The first produced
+three initial successes and three repeats. The other included a missed
+device scan, three unavailable identities, two first successes and one
+repeat. Only the first passed both requirements. The reader rejected
+changed reasons with preserved totals and a recomputed digest against
+the known schedule. General logs still need independent source evidence.
+The earlier fixture from `0ed20af0` passed 27,147 replay checks by
+default and failed the new fixture requirement with no report.
+
+The Release x64 build passed 581 console, 114 timeline, 127 image-read
+and 3,116 command checks, including an observed private page in the
+cross-process copy-on-write test. The record fixture passed 27,074
+controls, 27,167 replay checks and 27,172 checks with the requested
+fixture requirements. Consumer replay passed 2,059 controls and 27,959
+checks. The separate hidden-process suite passed 455 policy and 1,552
+scheduler checks, 1,253 simulated batches and 1,792 residence schedules.
+All 186 public-content tests passed. ASan remains unverified.

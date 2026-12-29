@@ -492,6 +492,7 @@
     <ClInclude Include="KmonFairRing.h" />
     <ClInclude Include="ImageReferencePreparation.h" />
     <ClInclude Include="KmonImageTestSupport.h" />
+    <ClInclude Include="KmonCandidateTestSupport.h" />
     <ClInclude Include="ContentHash.h" />
     <ClInclude Include="GameBuildManifest.h" />
     <ClInclude Include="NativeHandleSnapshot.h" />

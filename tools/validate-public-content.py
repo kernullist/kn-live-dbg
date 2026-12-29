@@ -2940,7 +2940,7 @@ PROCESS_SCAN_MARKERS = (*PROCESS_SCAN_SCHEMAS, '"arrival_reservation"', '"arriva
                         '"owner_projection"', '"eligible_by_mask"', '"candidate_revisits_json"',
                         '"candidate_gaps_json"', '"repeat_successes"', '"observed_once"', '"candidate_batch_json"',
                         '"success_revisits"', '"candidate_slots"', '"candidate_outcomes_json"',
-                        '"exit_and_zero_threads"', '"reconciled_flags_unavailable"')
+                        '"exit_and_zero_threads"', '"reconciled_flags_unavailable"', '"candidate_sessions"', '"jsonl_hex"')
 PROCESS_SCAN_FIELDS = (
     frozenset(("arrival_reservation_json",)), frozenset(("arrival_reservation",)),
     frozenset(("entered", "reserved", "paired", "single_cost")),
@@ -2953,6 +2953,7 @@ PROCESS_SCAN_FIELDS = (
     frozenset(("candidate_slots", "batch_rows", "inventory_incomplete")),
     frozenset(("candidate_outcomes_json",)), frozenset(("exit_and_zero_threads", "zero_threads")),
     frozenset(("reconciled_flags_unavailable", "reconciled_transition")),
+    frozenset(("candidate_sessions",)), frozenset(("faults", "events", "jsonl_hex")),
     frozenset(("revisited", "repeat_successes")),
     frozenset(("retained", "waiting_for_first", "observed_once", "revisited")),
 )

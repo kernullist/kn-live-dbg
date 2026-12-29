@@ -10608,6 +10608,22 @@ them by [decision](ARCHITECTURE.md#outcomes-at-completed-candidate-boundaries).
 deferrals stay outside this partition. Do not use a later run to fill
 missing reasons in an earlier log.
 
+To check the private writer and shutdown with controlled inputs, run
+the following with a current x64 controller. Keep its output private.
+
+```powershell
+python tools/analyze-record-events.py --exe $exe --require-complete --require-candidate-sessions
+```
+
+Alternatively, use `--input` with the saved `--self-test record-events`
+JSON. The new requirement applies only to fixtures. It requires both a
+successful schedule and a partial schedule with a missed device scan
+and unavailable identities. The latter must fail the coverage tests.
+Neither schedule opens a device. Do not use their `candidate_ms` as
+latency. Older fixtures without `candidate_sessions` remain readable
+by default. Requesting missing controls returns 1 without a report.
+Use `analyze-candidate-gaps.py --live-log` for a closed device file.
+
 A balanced overall time sum can still fail validation. For example,
 if an initial candidate waits for the entire session, that wait must
 account for the full interval from `started_ms` to `cutoff_ms`. The

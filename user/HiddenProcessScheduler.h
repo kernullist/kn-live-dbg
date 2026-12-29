@@ -163,3 +163,4 @@ std::wstring BuildHiddenProcessSessionFixture();
 std::wstring BuildHiddenProcessGapFixture();
 std::wstring BuildHiddenProcessHintFixture();
 bool SeedHiddenProcessSessionFixture(HiddenProcessScheduler& scheduler);
+std::array<HiddenProcessScanResult, 2> BuildHiddenProcessRecordingFixture(HiddenProcessScheduler& scheduler, bool faults);
