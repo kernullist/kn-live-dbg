@@ -22360,6 +22360,8 @@ const wchar_t* KmonArtifactSkipReasonText(KmonArtifactSkipReason reason)
         return L"the contract sled was never observed in the child";
     case KmonArtifactSkipReason::ChildDiedBeforeSample:
         return L"the child exited before the COW page state could be sampled";
+    case KmonArtifactSkipReason::WorkingSetUnavailable:
+        return L"no valid working set sample for the child's image page";
     default:
         return L"";
     }
@@ -22995,15 +22997,68 @@ bool KernelMonitorMappedSectionSelfTest()
     return ok;
 }
 
+namespace
+{
+    // Only a valid private page can confirm COW. Preserve a shared observation
+    // across unreadable polls so a later query failure cannot hide a mismatch.
+    template<class Sample, class Wait>
+    bool CheckFixtureCow(Sample sample, Wait wait, KmonArtifactSkipReason& skipped)
+    {
+        skipped = KmonArtifactSkipReason::None;
+        bool sawShared = false;
+        for (unsigned poll = 0; poll < 20; ++poll)
+        {
+            uint32_t privateCount = 0;
+            uint32_t validCount = 0;
+            const bool read = sample(privateCount, validCount);
+            if (validCount > 1 || privateCount > validCount || read != (validCount == 1))
+            {
+                return false;
+            }
+            if (privateCount == 1)
+            {
+                return true;
+            }
+            sawShared = sawShared || read;
+            const DWORD state = wait();
+            if (state == WAIT_OBJECT_0)
+            {
+                if (sawShared)
+                {
+                    return false;
+                }
+                skipped = KmonArtifactSkipReason::ChildDiedBeforeSample;
+                return true;
+            }
+            if (state != WAIT_TIMEOUT)
+            {
+                return false;
+            }
+        }
+        if (sawShared)
+        {
+            return false;
+        }
+        skipped = KmonArtifactSkipReason::WorkingSetUnavailable;
+        return true;
+    }
+}
+
 bool KernelMonitorArtifactSelfTest(KmonArtifactSkipReason* skipReason)
 {
     bool ok = false;
-    HANDLE childProc = nullptr;
-    // R6: the cross-process half is the only skippable part of this check, and
-    // the reason is handed back to the caller so a skip is reported rather than
-    // hidden. FixtureMissing is the default because the fixture path check
-    // below is the first thing that can fail.
-    KmonArtifactSkipReason skipped = KmonArtifactSkipReason::FixtureMissing;
+    bool childCleaned = true;
+    const auto stopChild = [&](HANDLE process)
+    {
+        if (WaitForSingleObject(process, 0) != WAIT_OBJECT_0)
+        {
+            TerminateProcess(process, 0);
+        }
+        const bool exited = WaitForSingleObject(process, 5000) == WAIT_OBJECT_0;
+        childCleaned = CloseHandle(process) != FALSE && exited;
+    };
+    std::unique_ptr<void, decltype(stopChild)> childProc(nullptr, stopChild);
+    KmonArtifactSkipReason skipped = KmonArtifactSkipReason::None;
     do
     {
         HMODULE self = GetModuleHandleW(nullptr);
@@ -23106,9 +23161,12 @@ bool KernelMonitorArtifactSelfTest(KmonArtifactSkipReason* skipReason)
         {
             fixture = ExeDirectory() + L"\\KnLiveDbgKmonTarget.exe";
         }
-        if (GetFileAttributesW(fixture.c_str()) != INVALID_FILE_ATTRIBUTES)
+        if (GetFileAttributesW(fixture.c_str()) == INVALID_FILE_ATTRIBUTES)
         {
-            skipped = KmonArtifactSkipReason::None;
+            skipped = KmonArtifactSkipReason::FixtureMissing;
+        }
+        else
+        {
             uint32_t childExecRva = 0x1000;
             std::vector<uint8_t> fixtureHead;
             KmonPeLayout fixtureLayout = {};
@@ -23137,49 +23195,26 @@ bool KernelMonitorArtifactSelfTest(KmonArtifactSkipReason* skipReason)
                     &si,
                     &pi))
             {
-                childProc = pi.hProcess;
+                childProc.reset(pi.hProcess);
                 CloseHandle(pi.hThread);
-                HANDLE inspect = OpenProcess(
+                const std::unique_ptr<void, decltype(&CloseHandle)> inspectOwner(OpenProcess(
                     PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
                     FALSE,
-                    pi.dwProcessId);
-                if (inspect == nullptr)
-                {
-                    inspect = OpenProcess(
-                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
-                        FALSE,
-                        pi.dwProcessId);
-                }
+                    pi.dwProcessId), &CloseHandle);
+                const HANDLE inspect = inspectOwner.get();
                 if (inspect != nullptr)
                 {
                     uint64_t childBase = 0;
                     QueryPebImageBase(inspect, nullptr, nullptr, pi.dwProcessId, &childBase);
                     uint32_t childRva[1] = { childExecRva };
-                    uint32_t childPriv = 0;
-                    uint32_t childValid = 0;
                     if (childBase == 0)
                     {
                         skipped = KmonArtifactSkipReason::ImageBaseUnreadable;
                     }
                     if (childBase != 0)
                     {
-                        // Readiness is observed, not announced. The fixture's own
-                        // announce cannot serve as the gate here: /overwrite
-                        // replaces the first kOverwritePatchBytes bytes of its
-                        // exec section (the shared length lives in
-                        // KmonTestTargetContract.h) with a
-                        // 0x90 sled, and that sled lands on the code that writes
-                        // %TEMP%\kn-live-dbg-kmon\artifact.pid, so the file is
-                        // created but left at 0 bytes (measured; /child stamp,
-                        // which does not patch, writes its pid there). Observe
-                        // the patch instead: once those contract-length sled
-                        // bytes are visible
-                        // in the child, its write already happened and the image
-                        // page must be private, so a page that still reads shared
-                        // is a broken COW counter rather than a timing artifact.
-                        // The child also dies by design when it returns into the
-                        // sled, so a sample taken after that death is skipped
-                        // instead of failed.
+                        // The child announces before it writes. Require the
+                        // shared contract's full marker before sampling COW.
                         uint8_t observed[KmonTestTargetContract::kOverwritePatchBytes] = {};
                         bool patched = false;
                         KmonSledObservation observation = KmonSledObservation::None;
@@ -23211,7 +23246,7 @@ bool KernelMonitorArtifactSelfTest(KmonArtifactSkipReason* skipReason)
                                     break;
                                 }
                             }
-                            if (WaitForSingleObject(childProc, 0) == WAIT_OBJECT_0)
+                            if (WaitForSingleObject(childProc.get(), 0) == WAIT_OBJECT_0)
                             {
                                 break;
                             }
@@ -23224,51 +23259,22 @@ bool KernelMonitorArtifactSelfTest(KmonArtifactSkipReason* skipReason)
                         {
                             break;
                         }
-                        bool sawPrivate = false;
-                        bool childAliveThroughout = patched;
-                        for (int poll = 0; patched && poll < 20; ++poll)
-                        {
-                            childPriv = 0;
-                            childValid = 0;
-                            CountPrivateCowImagePages(
-                                inspect,
-                                nullptr,
-                                nullptr,
-                                pi.dwProcessId,
-                                childBase,
-                                childRva,
-                                1,
-                                &childPriv,
-                                &childValid);
-                            if (childPriv > 0)
-                            {
-                                sawPrivate = true;
-                                break;
-                            }
-                            if (WaitForSingleObject(childProc, 0) == WAIT_OBJECT_0)
-                            {
-                                childAliveThroughout = false;
-                                break;
-                            }
-                            Sleep(50);
-                        }
-                        // R6: record why the cross-process half reached no
-                        // verdict, so the caller can name the skip.
                         if (!patched)
                         {
                             skipped = KmonArtifactSkipReason::SledNotObserved;
                         }
-                        else if (!sawPrivate && !childAliveThroughout)
+                        else if (!CheckFixtureCow([&](uint32_t& priv, uint32_t& valid)
                         {
-                            skipped = KmonArtifactSkipReason::ChildDiedBeforeSample;
-                        }
-                        if (patched && !sawPrivate && childAliveThroughout &&
-                            childValid > 0 && childPriv == 0)
+                            return CountPrivateCowImagePages(inspect, nullptr, nullptr, pi.dwProcessId,
+                                childBase, childRva, 1, &priv, &valid);
+                        }, [&]()
+                        {
+                            return WaitForSingleObject(childProc.get(), 50);
+                        }, skipped))
                         {
                             break;
                         }
                     }
-                    CloseHandle(inspect);
                 }
                 else
                 {
@@ -23287,12 +23293,8 @@ bool KernelMonitorArtifactSelfTest(KmonArtifactSkipReason* skipReason)
 
         ok = true;
     } while (false);
-    if (childProc != nullptr)
-    {
-        TerminateProcess(childProc, 0);
-        WaitForSingleObject(childProc, 5000);
-        CloseHandle(childProc);
-    }
+    childProc.reset();
+    ok = ok && childCleaned;
     if (skipReason != nullptr)
     {
         *skipReason = skipped;
@@ -23567,6 +23569,57 @@ bool KernelMonitorHiddenDriverSelfTest()
         ok = ok && KmonLeadingSledRun(mixed + 3, 1, 0x90) == 1;
         ok = ok && KmonLeadingSledRun(nullptr, sizeof(mixed), 0x90) == 0;
 
+        // Feed the poller controlled one-page query results and child waits.
+        const auto checkCow = [](unsigned sharedPoll, unsigned privatePoll, DWORD waitState,
+            unsigned samples, bool expected, KmonArtifactSkipReason reason)
+        {
+            unsigned calls = 0;
+            unsigned waits = 0;
+            KmonArtifactSkipReason skipped = KmonArtifactSkipReason::FixtureMissing;
+            const bool passed = CheckFixtureCow([&](uint32_t& priv, uint32_t& valid)
+            {
+                ++calls;
+                priv = calls == privatePoll ? 1u : 0u;
+                valid = (priv != 0 || calls == sharedPoll) ? 1u : 0u;
+                return valid != 0;
+            }, [&]()
+            {
+                ++waits;
+                return waitState;
+            }, skipped);
+            return passed == expected && skipped == reason && calls == samples &&
+                waits == samples - (privatePoll == samples ? 1u : 0u);
+        };
+        using Skip = KmonArtifactSkipReason;
+        ok = ok && checkCow(0, 1, WAIT_TIMEOUT, 1, true, Skip::None);
+        ok = ok && checkCow(1, 20, WAIT_TIMEOUT, 20, true, Skip::None);
+        ok = ok && checkCow(0, 0, WAIT_TIMEOUT, 20, true, Skip::WorkingSetUnavailable);
+        ok = ok && checkCow(1, 0, WAIT_TIMEOUT, 20, false, Skip::None);
+        ok = ok && checkCow(20, 0, WAIT_TIMEOUT, 20, false, Skip::None);
+        ok = ok && checkCow(0, 0, WAIT_OBJECT_0, 1, true, Skip::ChildDiedBeforeSample);
+        ok = ok && checkCow(1, 0, WAIT_OBJECT_0, 1, false, Skip::None);
+        ok = ok && checkCow(0, 0, WAIT_FAILED, 1, false, Skip::None);
+        const auto rejectCounts = [](bool result, uint32_t reportedPrivate, uint32_t reportedValid)
+        {
+            bool waited = false;
+            Skip skipped = Skip::None;
+            const bool passed = CheckFixtureCow([&](uint32_t& priv, uint32_t& valid)
+            {
+                priv = reportedPrivate;
+                valid = reportedValid;
+                return result;
+            }, [&]()
+            {
+                waited = true;
+                return WAIT_TIMEOUT;
+            }, skipped);
+            return !passed && !waited && skipped == Skip::None;
+        };
+        ok = ok && rejectCounts(true, 0, 0);
+        ok = ok && rejectCounts(true, 2, 1);
+        ok = ok && rejectCounts(true, 1, 2);
+        ok = ok && rejectCounts(false, 1, 1);
+
         // R6: every skip reason has its own non-empty text and None has none,
         // so a reported skip always names a distinct cause.
         const KmonArtifactSkipReason skipReasons[] = {
@@ -23576,6 +23629,7 @@ bool KernelMonitorHiddenDriverSelfTest()
             KmonArtifactSkipReason::ImageBaseUnreadable,
             KmonArtifactSkipReason::SledNotObserved,
             KmonArtifactSkipReason::ChildDiedBeforeSample,
+            KmonArtifactSkipReason::WorkingSetUnavailable,
         };
         const size_t skipReasonCount = sizeof(skipReasons) / sizeof(skipReasons[0]);
         const wchar_t* noneText = KmonArtifactSkipReasonText(KmonArtifactSkipReason::None);

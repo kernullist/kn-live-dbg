@@ -180,18 +180,24 @@ child's stdout rather than the shared `artifact.pid` file.
    bytes are restored.
 2. A private MZ page is `MEM_PRIVATE`.
 3. `GetMappedFileNameW` returns a path for the current EXE mapping.
-4. If the fixture EXE is next to `KnLiveDbg.exe` (or under `tools\`), a
-   `/child overwrite` process shows private COW pages. The parent observes
-   the sled in the child image before it judges the mapping, and the
-   observed length comes from the fixture shared contract
-   (`kmon_test_target/KmonTestTargetContract.h`) instead of a second
-   hard-coded copy: a sled shorter than the contract fails this case rather
-   than silently skipping the comparison.
-5. When the fixture binary or process creation is unavailable the
-   cross-process half is skipped with one explicit reason line naming which
-   of the six conditions applied (fixture missing, `CreateProcessW` failed,
-   `OpenProcess` refused, PEB ImageBase unreadable, contract sled never
-   observed, child exited before the COW sample).
+4. With the fixture under `tools\` or next to `KnLiveDbg.exe`, the parent
+   starts a `/child overwrite` process. The child announces before the
+   write. The parent waits to observe the full
+   [contract marker](../kmon_test_target/KmonTestTargetContract.h) in
+   the child image. A detectable short marker fails the case.
+5. The parent requests query and memory-read access for the child. It
+   checks one image page up to 20 times with waits of up to 50 ms.
+   Only a successful [working set query](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-queryworkingsetex)
+   with a valid page and the shared bit clear produces
+   `cross-process COW private page observed`. A valid shared page with
+   no later private sample fails the case, even if a later query fails.
+
+Check both the suite exit code and the result line. The suite can pass
+its other checks while reporting `cross-process COW half skipped`.
+The reason identifies a missing fixture, launch failure, refused process
+access, unavailable image base, missing marker, early child exit or no
+valid working set sample. The [Windows controls](VALIDATION.md#cross-process-cow-samples-on-2026-12-29)
+distinguish an observed private page from these gaps.
 
 That gate does not require `write on` or `!kmon`. The standalone
 `tools/validate-kmon-core.ps1` also compares an executable page in its own

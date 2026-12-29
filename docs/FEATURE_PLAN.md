@@ -88,6 +88,11 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+P16 distinguishes a [cross-process copy-on-write sample](VALIDATION.md#cross-process-cow-samples-on-2026-12-29)
+from a skipped fixture. The Windows user-mode result applies to the owned
+child only. A live driver, KMON event delivery and general detection coverage
+need separate evidence.
+
 P09 and P16 use [console reference timing](VALIDATION.md#console-reference-timing-on-2026-12-23)
 to separate preparation of the test input from the two asynchronous lookups.
 The [delivery clocks](ARCHITECTURE.md#delivery-clocks) cover worker dispatch,

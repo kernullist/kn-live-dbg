@@ -31359,9 +31359,10 @@ static int RunConsoleSurfaceSelfTest()
             L"kmon-mapper-stub-regression");
         {
             KmonArtifactSkipReason artifactSkip = KmonArtifactSkipReason::None;
+            const bool artifactsPassed = KernelMonitorArtifactSelfTest(&artifactSkip);
             CheckConsoleSurfaceSelfTest(
                 &context,
-                KernelMonitorArtifactSelfTest(&artifactSkip),
+                artifactsPassed,
                 L"kmon-artifact-primitives");
             // R6: a skipped cross-process half is reported once, with its reason.
             const wchar_t* artifactSkipText = KmonArtifactSkipReasonText(artifactSkip);
@@ -31369,6 +31370,10 @@ static int RunConsoleSurfaceSelfTest()
             {
                 std::wcerr << L"[console.selftest] kmon-artifact-primitives: cross-process COW half skipped ("
                            << artifactSkipText << L")\n";
+            }
+            else if (artifactsPassed && artifactSkip == KmonArtifactSkipReason::None)
+            {
+                std::wcout << L"[console.selftest] kmon-artifact-primitives: cross-process COW private page observed\n";
             }
         }
         CheckConsoleSurfaceSelfTest(

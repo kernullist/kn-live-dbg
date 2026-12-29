@@ -1572,6 +1572,7 @@ enum class KmonArtifactSkipReason
     ImageBaseUnreadable,
     SledNotObserved,
     ChildDiedBeforeSample,
+    WorkingSetUnavailable,
 };
 const wchar_t* KmonArtifactSkipReasonText(KmonArtifactSkipReason reason);
 

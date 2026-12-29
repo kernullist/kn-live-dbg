@@ -36866,3 +36866,51 @@ These [permission results](COMMAND_REFERENCE.md#image-permission-queries)
 use controlled data. No driver was loaded for this check. Real device
 disconnects, internal read statuses, mapping lifetime, live five-level
 paging, CPU access, queue delivery and host latency remain unverified.
+
+## Cross-process COW samples on 2026-12-29
+
+On Windows 11 x64 build 28000, both `--self-test all` and
+`--self-test console` observed the [owned child's private image page](KMON_TEST_TARGET.md#automated-primitives)
+after the complete fixture marker. Each printed exactly one positive
+line. The two child PIDs had exited after the respective runs. The
+same controller in a directory without the companion reported exactly
+one missing-fixture skip and no positive observation. All three runs
+retained the parent's ordered 581 console checks. The parent's generic
+pass line alone could not establish a valid child sample.
+
+The [poller](../user/KernelMonitor.cpp) retains a valid shared result
+across unreadable attempts. It requires a private result before emitting
+the positive line. The inspection handle now closes on the short-marker
+and failed-sample paths. A failed wait or inconsistent counts fail the
+test. The controller waits for the owned child to exit before reporting
+success. The linked controls include eight sample and wait schedules
+and four inconsistent combinations of status and counts.
+
+Separately, a disposable harness exercised the polling code from
+`8017fd5f` and the replacement with simulated queries. It varied the
+first shared result, private result and child exit independently across
+20 polls or absence, excluding two different page states on the same
+poll. Of 8,841 schedules, the replacement identified 4,600 private
+observations, 1,560 shared-only failures and 2,681 skips without a valid
+sample. The parent returned success without a skip in 20 schedules that
+lacked a private result. It lost 1,559 shared-only failures through
+later unavailability or exit. These groups overlap.
+
+The initial SDK 22621 build failed in the ETL and WHEA readers. A
+fresh x64 Release build used MSVC 14.44, the verified 26100.6584 SDK
+packages, and whole-program optimization disabled. It compiled 206
+units. The follow-up build recompiled 11 units and matched 195 reused
+object hashes. The four warnings in the affected units were present
+in the parent. All eight bundled runtime files matched their manifest.
+
+| File | SHA-256 |
+| --- | --- |
+| Controller | `48519850ddadb9095a54236b722f500d293696934ce238504c22da6f784e4384` |
+| KMON target | `fb3f9aa0e5775f60c365ca2d7c467359212fe1d4ab35b9c14c4291732da9bfeb` |
+
+The full self-test included 114 timeline checks and 127 KMON image
+read checks. The record-events replay passed 27,142 checks on 12
+scenarios. The image coverage suite passed eight tests. No driver
+was loaded for these runs. They do not establish delivery from a live
+monitor, real page-table permissions or the cause of a private page
+in an unrelated process.

@@ -388,6 +388,11 @@ validating a Debug build. The evidence-bundle validator builds its own Release
 or Release-ASan harness.
 `--self-test all` runs timeline, MCP catalog, console, command, remote-protocol,
 and connect-argument checks before driver/elevation/symbol initialization.
+For the [cross-process COW check](KMON_TEST_TARGET.md#automated-primitives),
+place the matching `KnLiveDbgKmonTarget.exe` under `tools\` beside the
+controller. Require `cross-process COW private page observed` once. Run
+a separate copy without the fixture to check the explicit missing-file
+skip. Record the child exit and any failure or skip separately.
 AddressSanitizer applies to the standalone harnesses, not every command run by
 the normal EXE. The hunting validator's PE-sieve comparison is separate and
 requires `-PeSieve <path>`; omission is not a successful external comparison.
