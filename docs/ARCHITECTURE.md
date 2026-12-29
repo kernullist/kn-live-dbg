@@ -4431,6 +4431,43 @@ lowers the byte threshold after the first event on a private, inactive
 test monitor. It exercises the production rotation and shutdown paths
 with the usual five slots. The operational threshold is unchanged.
 
+### Matching candidate scans to the discovery schedule
+
+The [process scan budget](../user/ProcessScanBudget.h) records a due
+tick, a dispatch tick and the scanner's own start and end. Even direct
+callers can supply scheduled ticks. To check a recording, the
+[reader](../tools/analyze-candidate-gaps.py) also uses the final
+`discovery_scheduling_json` report from the same KMON pipeline.
+
+The [discovery scheduler](../user/KmonDiscoveryScheduling.h) has one
+phase in the hidden-process group. After a normal return it sets the
+next due tick to that return plus the configured interval. With a fixed
+interval and no explicit requests, each subsequent due tick therefore
+determines the preceding return tick. The final phase records the last
+return directly. Every return must cover its scan's end and precede or
+equal the candidate cutoff.
+
+The check reconstructs four distributions in bounded space. They
+measure queue delay, time from dispatch to return, time from due to
+return and spacing between dispatches. Each comparison includes count,
+maximum and the upper bound of the bucket containing the nearest-rank
+95th percentile. One-phase group and phase service must agree. Global
+turn counts must accommodate all completed scans and deferrals. A
+phase can exceed the remaining turn budget even if its own time is
+under 250 ms, since other work may already have run.
+
+Scan budgets use Windows uptime. The queue cutoff is taken after
+joining the worker and before the final pipeline drain. A newly due
+cycle during that drain cannot extend the cutoff. The check exposes
+the interval from the last budget end to cutoff separately from time
+overdue at cutoff. Neither interval measures the last successful
+observation of any particular candidate.
+
+The [device exercise](VALIDATION.md#candidate-discovery-timing-on-2026-12-29)
+ran only this group in a dedicated thread. Matching aggregate timing
+does not identify the thread or independently authenticate every
+sample. Preserve the file digests and the test configuration separately.
+
 ### KMON collection across timeline clears
 
 On development main, a timeline position used by KMON consists of

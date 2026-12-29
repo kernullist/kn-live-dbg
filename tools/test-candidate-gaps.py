@@ -626,8 +626,8 @@ def rotation_controls(run, raw):
     print(f"Simulated rotations passed: {checked} partitions, lost rows, order, bounds and file digests checked")
 
 
-def recording_controls(run, case, end):
-    # Simulate the native envelope around three known scheduler returns.
+def native_rows(case, end):
+    # Simulate the native envelope around known scheduler returns.
     context = dict(boot_id="ab" * 16, session_id="unknown", observation_schema="kmon.observation.v1",
                    display_suppressed="true")
     rows = []
@@ -654,6 +654,161 @@ def recording_controls(run, case, end):
     for i, row in enumerate(rows, 1):
         row["seq"] = i
         row["evidence"].update(context)
+    return rows
+
+
+def schedule_controls(run, case, end):
+    # Independent model with a nonzero queue delay and a variable interval
+    # between the last budget sample and the discovery callback's return.
+    rows = native_rows(case, end)
+    scans = rows[:-3]
+    period = 4000
+    wait, service, cycle, attempts, between, overhead = [], [], [], [], [], []
+    last = None
+    for i, row in enumerate(scans):
+        fields = row["evidence"]
+        budget = json.loads(fields["process_budget_json"])
+        start = int(budget["started_ms"])
+        prep = i % 8
+        dispatch = start - prep
+        delay = (i * 73) % 391
+        due = dispatch - delay
+        if last:
+            returned = due - period
+            service.append(returned - attempts[-1])
+            cycle.append(returned - last[0])
+            between.append(start - last[1])
+            overhead.append(returned - last[1])
+        wait.append(delay)
+        attempts.append(dispatch)
+        last = due, int(budget["ended_ms"])
+        budget.update(scheduled=True, dispatched_ms=str(dispatch), due_ms=str(due),
+                      queue_ms=delay, preparation_ms=prep, age_ms=last[1] - due)
+        fields["process_budget_json"] = json.dumps(budget)
+    service.append(last[1] - attempts[-1])
+    cycle.append(last[1] - last[0])
+    gaps = [t - prev for prev, t in zip(attempts, attempts[1:])]
+    cutoff = case["gaps"]["cutoff_ms"]
+    assert min(overhead) > 0 and last[1] <= cutoff and len(scans) == 99
+
+    def histogram(values):
+        values = sorted(values)
+        rank = (len(values) * 95 + 99) // 100
+        p95 = values[rank - 1] if rank else 0
+        return dict(samples=str(len(values)), max_ms=str(max(values, default=0)),
+                    p95_upper_ms=str((1 << p95.bit_length()) - 1))
+
+    n = str(len(scans))
+    group = dict(group="hidden", binding_enabled=True, initialized=True, cycle_active=False,
+                 next_phase="hidden_processes", remaining_phases="1", requests="0", request_due_ms=None,
+                 budget_deferrals="0", pending_since_ms=None, pending_age_ms=None,
+                 periodic_due_ms=str(last[1] + period), consumed_request_batches="0", coalesced_requests="0",
+                 started_cycles=n, returned_cycles=n, faulted_cycles="0", cycles_without_valid_clock="0",
+                 due_to_first_dispatch=histogram(wait), cycle_service=histogram(service),
+                 due_to_returned_cycle=histogram(cycle), failed_cycle_service=histogram([]),
+                 due_to_faulted_cycle=histogram([]))
+    phase = dict(phase="hidden_processes", attempts=n, returned=n, faults="0", cancelled="0", continued="0",
+                 last_attempt_ms=str(attempts[-1]), last_return_ms=str(last[1]), service=histogram(service),
+                 overruns=str(sum(v > 250 for v in service)), failed_service=histogram([]),
+                 cancelled_service=histogram([]), continued_service=histogram([]), attempt_gap=histogram(gaps))
+    schedule = dict(schema="kn.discovery_scheduling.v1", policy="persistent_group_and_phase_rotation.v1",
+                    clock_domain="GetTickCount64_ms", debt_scope="scheduled_discovery_cycle_due",
+                    target_success_reported=False, individual_scanner_preemption=False, hard_deadline_enforced=False,
+                    shutdown_drain_included=False, interleaved_analysis_in_turn_service=True, turn_budget_ms="250",
+                    invalid_clocks="0", active_phase=None, active_service_ms=None, groups=[group], phases=[phase],
+                    turns=n, overrunning_turns=phase["overruns"])
+    expected = dict(period_ms=period, timed_scans=len(scans), attempts=len(scans), matched=True, passed=True,
+                    max_queue_ms=max(wait), max_dispatch_gap_ms=max(gaps), max_between_scans_ms=max(between),
+                    max_end_to_return_ms=max(overhead), last_end_to_cutoff_ms=cutoff - last[1],
+                    overdue_at_cutoff_ms=max(0, cutoff - last[1] - period))
+    fields = rows[-3]["evidence"]
+
+    def encode():
+        return b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+
+    def digest(data):
+        return hashlib.sha256(data).hexdigest()
+
+    def check():
+        fields["discovery_scheduling_json"] = json.dumps(schedule)
+        data = encode()
+        return API["read_parts"]([(io.BytesIO(data), len(data), digest(data))], None, False, False, False,
+                                 period)["scan_schedule"]
+
+    absent = encode()
+    assert not run(absent, 3, recording=digest(absent), period=period)["scan_schedule"]["matched"]
+    same(check(), expected)
+    raw = encode()
+    same(run(raw, 0, recording=digest(raw), period=period)["scan_schedule"], expected)
+    assert "scan_schedule" not in run(raw, 0, recording=digest(raw))
+    split = raw.index(b"\n") + 1
+    same(run(raw[:split], 0, recording=digest(raw[:split]), period=period,
+             next_logs=[(raw[split:], digest(raw[split:]))])["scan_schedule"], expected)
+    for wrong in (period - 1, period + 1, (1 << 32) - 1):
+        assert not run(raw, 3, recording=digest(raw), period=wrong)["scan_schedule"]["matched"]
+    for invalid in (-1, 999, 1 << 32):
+        run(raw, 2, recording=digest(raw), period=invalid)
+    run(raw, 2, period=period)
+    # Aggregates cannot authenticate an individual non-peak sample.
+    # Moving the first due tick back leaves both published maxima and
+    # percentile buckets intact. The original digest must still reject it.
+    first = scans[0]["evidence"]
+    original = first["process_budget_json"]
+    moved = json.loads(original)
+    moved.update(due_ms=str(int(moved["due_ms"]) - 1), queue_ms=moved["queue_ms"] + 1, age_ms=moved["age_ms"] + 1)
+    first["process_budget_json"] = json.dumps(moved)
+    same(check(), expected)
+    run(encode(), 1, recording=digest(raw), period=period)
+    first["process_budget_json"] = original
+
+    changes = [(schedule, "invalid_clocks", "1"), (schedule, "active_phase", "hidden_processes"),
+               (schedule, "turns", "98"), (schedule, "overrunning_turns", "0"),
+               (group, "budget_deferrals", "1"), (group, "pending_since_ms", "0"), (group, "pending_age_ms", "0"),
+               (group, "cycle_active", True), (group, "binding_enabled", False), (group, "requests", "1"),
+               (group, "returned_cycles", "98"), (group, "periodic_due_ms", str(last[1] + period + 1)),
+               (phase, "last_attempt_ms", str(attempts[-1] + 1)), (phase, "faults", "1"),
+               (phase, "cancelled", "1"), (phase, "continued", "1"), (phase, "overruns", "0")]
+    for obj in (phase, group):
+        for value in obj.values():
+            if type(value) is dict:
+                for key, count in value.items():
+                    changes.append((value, key, str(int(count) + 1)))
+    for obj, key, changed in changes:
+        old = obj[key]
+        obj[key] = changed
+        result = check()
+        assert not result["matched"] and not result["passed"] and result["max_queue_ms"] is None, key
+        obj[key] = old
+    for obj, key, invalid in ((schedule, "clock_domain", "other"), (schedule, "groups", [group, group]),
+                              (schedule, "phases", []), (phase, "attempts", True), (phase, "overruns", "100"),
+                              (group, "periodic_due_ms", "01"), (phase, "last_return_ms", str(1 << 64))):
+        old = obj[key]
+        obj[key] = invalid
+        reject(check)
+        obj[key] = old
+    item = scans[1]["evidence"]
+    budget = json.loads(item["process_budget_json"])
+    for flag in (None, False, 1):
+        changed = dict(budget, scheduled=flag)
+        if flag is None:
+            del changed["scheduled"]
+        item["process_budget_json"] = json.dumps(changed)
+        if flag == 1:
+            reject(check)
+        else:
+            assert not check()["matched"]
+    item["process_budget_json"] = json.dumps(budget)
+    same(check(), expected)
+    group.update(pending_since_ms=group["periodic_due_ms"], pending_age_ms="250")
+    same(check(), expected)
+    group["pending_age_ms"] = str((1 << 64) - 1)
+    assert not check()["matched"]
+    print(f"Simulated discovery timing passed: {n} scans, {len(changes)} scheduler disagreements detected")
+
+
+def recording_controls(run, case, end):
+    rows = native_rows(case, end)
+    epoch = json.loads(rows[1]["evidence"]["process_reads_json"])["connection_epoch"]
 
     def encode(items):
         return b"".join(json.dumps(row).encode() + b"\n" for row in items)
@@ -688,7 +843,7 @@ def recording_controls(run, case, end):
     # An unrelated process has its own session. Ordinal gaps are legal.
     other = deepcopy(rows)
     other.insert(1, dict(kind="other", evidence=dict(session_id="4")))
-    other.insert(3, dict(kind="coverage.pipeline", evidence=dict(context, final_drain="false")))
+    other.insert(3, dict(kind="coverage.pipeline", evidence=dict(rows[-3]["evidence"], final_drain="false")))
     for i, row in enumerate(other, 1):
         row["seq"] = i
     same(read(other), expected)
@@ -790,7 +945,7 @@ def cli(steady, churn, failed, controls, distribution):
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
         def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False, recording=None,
-                next_logs=()):
+                next_logs=(), period=None):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
@@ -803,6 +958,8 @@ def cli(steady, churn, failed, controls, distribution):
                 args.append("--require-outcomes")
             if recording is not None:
                 args += ["--require-recording", recording]
+            if period is not None:
+                args += ["--require-scan-period-ms", str(period)]
             whole = hashlib.sha256(raw)
             for i, (data, expected) in enumerate(next_logs):
                 other = path
@@ -825,6 +982,7 @@ def cli(steady, churn, failed, controls, distribution):
             return [encode_row(i, batch_parts(r)) for i, r in enumerate(case["rounds"], 1)] + [line(case)]
 
         recording_controls(run, distributed, line(distributed))
+        schedule_controls(run, steady, line(steady))
         events = journal(distributed)
         full = b"".join(events)
         assert "batches" not in run(full, 0)

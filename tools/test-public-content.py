@@ -1682,6 +1682,8 @@ class PublicContentTests(unittest.TestCase):
                          dict(candidate_sessions=[]), dict(faults=False, events=4, jsonl_hex="7b7d0a"),
                          dict(missing_context=0, supplement_rows=2, missing_supplements=0),
                          dict(rotation_sha256="a" * 64),
+                         dict(scan_schedule=None),
+                         dict(timed_scans=3, period_ms=5000, max_dispatch_gap_ms=None),
                          dict(bytes=1200, rows=4, first_seq=8, last_seq=11, rotation_sha256="b" * 64),
                          dict(exit_and_zero_threads=1, zero_threads=0),
                          dict(reconciled_flags_unavailable=0, reconciled_transition=1)):

@@ -370,6 +370,14 @@ file digest and source evidence for that case.
   changing one digest or splitting a row must fail without a report.
   Record the rotation threshold, source completeness and actual
   revisit counts independently.
+- Check the [discovery period](COMMAND_REFERENCE.md#candidate-discovery-timing)
+  against the effective setting. Save the actual dispatch ticks and
+  bound each reconstructed return between the end of the callback
+  and the end of its turn. Check both the full snapshot and the
+  retained rotations. Change the period by one millisecond and
+  require a mismatch. Use a direct invocation with supplied due
+  ticks as a negative control. Distinguish a dedicated scheduler
+  thread from a full background KMON run.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check

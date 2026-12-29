@@ -603,10 +603,147 @@ def hex_field(value, length):
     return type(value) is str and len(value) == length and all(c in "0123456789abcdef" for c in value)
 
 
+class Latency:
+    """Reconstruct the native power-of-two buckets with bounded storage."""
+
+    def __init__(self):
+        self.bins = [0] * 65
+        self.maximum = 0
+        self.samples = 0
+
+    def add(self, ms):
+        require(count(ms))
+        self.bins[ms.bit_length()] += 1
+        self.maximum = max(self.maximum, ms)
+        self.samples += 1
+
+    def report(self):
+        rank = (self.samples * 95 + 99) // 100
+        for bits, samples in enumerate(self.bins):
+            rank -= samples
+            if rank <= 0:
+                return dict(samples=str(self.samples), max_ms=str(self.maximum), p95_upper_ms=str((1 << bits) - 1))
+        raise ValueError("inconsistent discovery histogram")
+
+
+class ScanSchedule:
+    """Compare serial scan budgets with the final one-phase discovery group."""
+
+    def __init__(self, period):
+        require(count(period) and 1000 <= period < 1 << 32)
+        self.period = period
+        self.wait = Latency()
+        self.service = Latency()
+        self.cycle = Latency()
+        self.gap = Latency()
+        self.last = self.final = None
+        self.broken = False
+        self.overruns = self.after_end = self.between = 0
+
+    def complete(self, returned):
+        due, dispatch, end = self.last
+        if returned < end:
+            self.broken = True
+            return
+        self.service.add(returned - dispatch)
+        self.cycle.add(returned - due)
+        self.overruns += int(returned - dispatch > 250)
+        self.after_end = max(self.after_end, returned - end)
+
+    def add(self, budget):
+        # A directly invoked scan can also carry due and dispatch ticks.
+        # The group and phase totals below are independent of that flag.
+        if "scheduled" in budget:
+            require(type(budget["scheduled"]) is bool)
+        if not budget.get("scheduled") or not budget["clock_valid"]:
+            self.broken = True
+            return
+        due, dispatch, start, end = (int(budget[k]) for k in ("due_ms", "dispatched_ms", "started_ms", "ended_ms"))
+        if self.last is not None:
+            self.complete(due - self.period)
+            if not self.broken:
+                self.gap.add(dispatch - self.last[1])
+                self.between = max(self.between, start - self.last[2])
+        self.wait.add(dispatch - due)
+        self.last = due, dispatch, end
+
+    def finish(self, receipt):
+        result = dict(period_ms=self.period, timed_scans=self.wait.samples, attempts=None, matched=False, passed=False,
+                      max_queue_ms=None, max_dispatch_gap_ms=None, max_between_scans_ms=None,
+                      max_end_to_return_ms=None, last_end_to_cutoff_ms=None, overdue_at_cutoff_ms=None)
+        scheduler = self.final
+        if scheduler is None:
+            return result
+        require(scheduler["schema"] == "kn.discovery_scheduling.v1"
+                and scheduler["policy"] == "persistent_group_and_phase_rotation.v1"
+                and scheduler["clock_domain"] == "GetTickCount64_ms"
+                and scheduler["debt_scope"] == "scheduled_discovery_cycle_due"
+                and scheduler["turn_budget_ms"] == "250" and scheduler["shutdown_drain_included"] is False
+                and scheduler["target_success_reported"] is False and scheduler["hard_deadline_enforced"] is False
+                and scheduler["individual_scanner_preemption"] is False
+                and scheduler["interleaved_analysis_in_turn_service"] is True)
+        groups = [item for item in scheduler["groups"] if item["group"] == "hidden"]
+        phases = [item for item in scheduler["phases"] if item["phase"] == "hidden_processes"]
+        require(len(groups) == len(phases) == 1)
+        group, phase = groups[0], phases[0]
+        require(decimal_count(scheduler["turns"]) and decimal_count(scheduler["overrunning_turns"])
+                and decimal_count(group["budget_deferrals"]) and decimal_count(phase["attempts"])
+                and decimal_count(phase["overruns"])
+                and int(phase["overruns"]) <= int(phase["attempts"]))
+        result["attempts"] = int(phase["attempts"])
+        n = self.wait.samples
+        recording = receipt["recording"]
+        if self.broken or not recording["matched"] or n < 2 or n != recording["operations"]:
+            return result
+        # A one-phase group cannot both finish and be deferred in one turn.
+        turns = int(scheduler["turns"])
+        if (n + int(group["budget_deferrals"]) > turns or
+                not int(phase["overruns"]) <= int(scheduler["overrunning_turns"]) <= turns):
+            return result
+        if not (scheduler["invalid_clocks"] == "0" and scheduler["active_phase"] is None
+                and scheduler["active_service_ms"] is None and group["binding_enabled"] is True
+                and group["initialized"] is True and group["cycle_active"] is False
+                and group["next_phase"] == "hidden_processes" and group["remaining_phases"] == "1"
+                and group["request_due_ms"] is None
+                and all(group[k] == "0" for k in ("requests", "coalesced_requests", "consumed_request_batches",
+                                                   "faulted_cycles", "cycles_without_valid_clock"))
+                and all(phase[k] == "0" for k in ("faults", "cancelled", "continued"))
+                and group["started_cycles"] == group["returned_cycles"] == phase["attempts"] == phase["returned"] == str(n)):
+            return result
+        require(decimal_count(phase["last_return_ms"]) and decimal_count(group["periodic_due_ms"]))
+        returned, next_due = int(phase["last_return_ms"]), int(group["periodic_due_ms"])
+        cutoff = receipt["gaps"]["cutoff_ms"]
+        # The drain observes pending work at or after the candidate cutoff.
+        # A later observation can include additional shutdown delay.
+        pending, age = group["pending_since_ms"], group["pending_age_ms"]
+        if pending is None:
+            if age is not None or cutoff >= next_due:
+                return result
+        elif (pending != str(next_due) or not decimal_count(age) or
+              not cutoff <= next_due + int(age) < 1 << 64):
+            return result
+        self.complete(returned)
+        empty = Latency().report()
+        if (self.broken or returned > cutoff or next_due != returned + self.period
+                or phase["last_attempt_ms"] != str(self.last[1]) or int(phase["overruns"]) < self.overruns
+                or phase["attempt_gap"] != self.gap.report() or group["due_to_first_dispatch"] != self.wait.report()
+                or phase["service"] != self.service.report() or group["cycle_service"] != self.service.report()
+                or group["due_to_returned_cycle"] != self.cycle.report()
+                or any(group[k] != empty for k in ("failed_cycle_service", "due_to_faulted_cycle"))
+                or any(phase[k] != empty for k in ("failed_service", "cancelled_service", "continued_service"))):
+            return result
+        result.update(matched=True, passed=recording["passed"], max_queue_ms=self.wait.maximum,
+                      max_dispatch_gap_ms=self.gap.maximum, max_between_scans_ms=self.between,
+                      max_end_to_return_ms=self.after_end, last_end_to_cutoff_ms=cutoff - self.last[2],
+                      overdue_at_cutoff_ms=max(0, cutoff - next_due))
+        return result
+
+
 class RecordingCheck:
     """Check a single closed native recording across all supplied files."""
 
-    def __init__(self):
+    def __init__(self, period=None):
+        self.schedule = ScanSchedule(period) if period is not None else None
         self.boot = self.collector = self.epoch = None
         self.contract = None
         self.sequence = self.ordinal = 0
@@ -644,6 +781,8 @@ class RecordingCheck:
             if "final_drain" in fields:
                 require(fields["final_drain"] in ("true", "false"))
                 r["final_drain"] = fields["final_drain"] == "true"
+                if self.schedule and r["final_drain"] and "discovery_scheduling_json" in fields:
+                    self.schedule.final = evidence(fields, "discovery_scheduling_json")
             else:
                 missing = True
         if kind in ("coverage.process_reads", "coverage.process_candidates"):
@@ -677,6 +816,8 @@ class RecordingCheck:
         reads = evidence(fields, "process_reads_json")
         budget = evidence(fields, "process_budget_json")
         check_budget(budget)
+        if self.schedule:
+            self.schedule.add(budget)
         source = reads["source_id"]
         require(reads["schema"] == "kn.process_reads.v1" and reads["scope"] == "scalar_fields_and_pid_lookups"
                 and type(source) is str)
@@ -760,7 +901,7 @@ def recording_rows(parts, digest, rotations):
             rotations.append(dict(rotation_sha256=expected, bytes=size, rows=rows, first_seq=first, last_seq=last))
 
 
-def read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes):
+def read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period=None):
     require(1 <= len(parts) <= ROTATION_COUNT)
     maximum = ROTATION_BYTES if len(parts) > 1 else 256 << 20
     for _, size, expected in parts:
@@ -768,7 +909,8 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
         if len(parts) > 1 or expected is not None:
             require(hex_field(expected, 64))
     receipt = None
-    recording = RecordingCheck() if parts[0][2] is not None else None
+    require(period is None or parts[0][2] is not None)
+    recording = RecordingCheck(period) if parts[0][2] is not None else None
     if recording:
         require_outcomes = True
     batches = BatchCheck(require_outcomes) if require_batches or require_outcomes else None
@@ -805,11 +947,13 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
         receipt["recording"] = recording.finish(receipt["batches"])
         if rotations:
             receipt["recording"]["rotations"] = rotations
+        if recording.schedule:
+            receipt["scan_schedule"] = recording.schedule.finish(receipt)
     return receipt
 
 
 def live_log(path, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False,
-             recording_sha256=None, *, next_logs=()):
+             recording_sha256=None, *, next_logs=(), period=None):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
@@ -826,7 +970,7 @@ def live_log(path, limit=None, require_initial_revisit=False, require_batches=Fa
             identities.add(before[:2])
             sources.append((file, stream, before))
             parts.append((stream, before[2], expected))
-        receipt = read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes)
+        receipt = read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period)
         for file, stream, before in sources:
             require(before == version(os.fstat(stream.fileno())) == version(file.stat()))
         return receipt
@@ -850,7 +994,12 @@ def main():
                         help="also require outcomes and one ordered native recording with the saved file SHA-256")
     parser.add_argument("--next-log", action="append", nargs=2, metavar=("PATH", "SHA256"), default=[],
                         help="next closed rotation and its saved SHA-256, in event order after --live-log")
+    parser.add_argument("--require-scan-period-ms", type=int, metavar="N",
+                        help="match at least two recorded scans to discovery statistics with fixed post-return delay N")
     args = parser.parse_args()
+    period = args.require_scan_period_ms
+    if period is not None and (not args.require_recording or not 1000 <= period < 1 << 32):
+        parser.error("--require-scan-period-ms needs --require-recording and 1000 to 4294967295 milliseconds")
     if args.require_recording is not None and not hex_field(args.require_recording, 64):
         parser.error("--require-recording requires a 64-digit hexadecimal file SHA-256")
     if args.next_log and (not args.require_recording or len(args.next_log) >= ROTATION_COUNT):
@@ -861,9 +1010,10 @@ def main():
         parser.error("limit must be an unsigned 64-bit integer")
     result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit,
                       args.require_batches, args.require_outcomes, args.require_recording,
-                      next_logs=[(Path(name), value.lower()) for name, value in args.next_log])
+                      next_logs=[(Path(name), value.lower()) for name, value in args.next_log], period=period)
     print(json.dumps(result, separators=(",", ":")))
     missed = (("budget" in result and not result["budget"]["passed"]) or
+              (period is not None and not result["scan_schedule"]["passed"]) or
               (args.require_initial_revisit and not result["initial_revisit"]["passed"]) or
               (args.require_batches and not result["batches"]["passed"]) or
               (args.require_recording and not result["recording"]["passed"]) or

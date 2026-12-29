@@ -4393,6 +4393,7 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             const auto path = KmonCandidateLogTest::Open(run, directory.wstring(), false);
             require(!path.empty(), "candidate-private-log");
             run.WatchPids.insert(71);
+            const auto idleDiscovery = KmonCandidateLogTest::Discovery(run).Json(0);
             auto& scheduler = KmonCandidateLogTest::Scheduler(run);
             if (faults)
             {
@@ -4412,6 +4413,9 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             const auto rows = run.Recent(0, false);
             require(rows.size() == 4 && run.EventsLogged.load() == rows.size() &&
                 run.LogRotations.load() == (faults ? 3u : 0u), "candidate-counts");
+            require(rows[2].Kind == L"coverage.pipeline" &&
+                rows[2].Evidence.at(L"discovery_scheduling_json") == idleDiscovery,
+                "direct-candidate-recording-has-no-discovery-turns");
             const auto readFiles = [&]()
             {
                 if (!faults)

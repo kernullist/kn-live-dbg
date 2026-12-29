@@ -10725,6 +10725,41 @@ or reversed sequence, or a row after the end returns 1 without a
 report. An invalid digest argument returns 2. Without this option the
 existing modes keep their prior file requirements.
 
+<a id="candidate-discovery-timing"></a>
+
+**Check the recorded discovery schedule**
+
+Supply the configured delay in milliseconds after a returned scan.
+Use the effective interval, which defaults to 5,000 ms.
+
+```powershell
+python tools/analyze-candidate-gaps.py --live-log $log --require-recording $savedSha256 --require-scan-period-ms 5000
+```
+
+The option accepts 1,000 through 4,294,967,295 and works with
+`--next-log`. It requires at least two scans, an ordered recording,
+a fixed interval, no extra requests for this group and a matching
+[final schedule](ARCHITECTURE.md#matching-candidate-scans-to-the-discovery-schedule).
+A count of `timed_scans` only shows that budgets had scheduled ticks.
+Compare it with `attempts`. A direct caller can supply ticks without
+advancing the discovery scheduler.
+
+`scan_schedule.matched` reports timing agreement. `passed` also
+requires the recording and outcomes checks. Missing schedule evidence
+or a mismatch leaves durations null and returns 3. Malformed input
+returns 1. A missing digest option or an invalid interval returns 2.
+Use `--require-initial-revisit` or `--max-candidate-gap-ms` separately
+to check coverage of individual candidates.
+
+| Field in `scan_schedule` | Milliseconds measured |
+| --- | --- |
+| `max_queue_ms` | Longest delay from due to dispatch |
+| `max_dispatch_gap_ms` | Longest interval between successive dispatches |
+| `max_between_scans_ms` | Longest time between a scan budget ending and the next starting |
+| `max_end_to_return_ms` | Longest time from a budget end until its discovery phase returns |
+| `last_end_to_cutoff_ms` | Time between the last budget end and the candidate cutoff |
+| `overdue_at_cutoff_ms` | Time beyond the next due tick at cutoff, zero if still on time |
+
 A balanced overall time sum can still fail validation. For example,
 if an initial candidate waits for the entire session, that wait must
 account for the full interval from `started_ms` to `cutoff_ms`. The

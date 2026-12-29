@@ -28,6 +28,11 @@ struct KmonCandidateLogTest
         return run.HiddenScheduler;
     }
 
+    static KmonDiscoveryScheduling& Discovery(KernelMonitor& run)
+    {
+        return run.DiscoveryScheduling;
+    }
+
     // Keep the first row in slot zero and the normal five-slot retention.
     // Only the byte threshold changes on this inactive test instance.
     static bool RotateFollowingEvents(KernelMonitor& run)

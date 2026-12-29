@@ -38806,3 +38806,68 @@ and 27,172 replay checks. All 186 public-content tests passed.
 The direct trials did not start the background worker, fill a 100 MiB
 log, measure concurrent producers or demonstrate a deployment wait
 bound. Production signing and ASan remain unverified.
+
+## Candidate discovery timing on 2026-12-29
+
+**Device exercise.** A dedicated thread ran the production discovery
+scheduler with only the hidden-process group enabled, polling every
+200 ms. The callback ran the read-only scanner, checked the results
+and published through the private KMON writer. Scanner time excludes
+the remaining callback work. Phase service includes publication and
+test instrumentation. The local runner joined the thread before stop.
+This used the same Windows test environment and [forced rotation](#rotated-candidate-recordings-on-2026-12-29).
+It did not run the full KMON worker or other discovery groups.
+
+The first 5,000 ms runner assumed exactly five events. A departure row
+after the second scan produced six. That trial failed its event-count
+check and is excluded below. The corrected runner accepted up to two
+departure rows and retained the five most recent slots in write order.
+The independent check required three reads, a final drain and a session
+end. It compared all 120 prepublication fields across five snapshots
+and all 25 surviving files. The four temporary driver services stopped
+and were removed, including the failed trial. The WDK test signer
+matched with Authenticode status `UnknownError`.
+
+| Interval and run | Incomplete scans / total | Longest queue wait ms | Longest dispatch gap ms | Longest time between scans ms | Snapshot / retained files exit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,000 ms, initial | 1 / 3 | 31 | 6,812 | 1,156 | 3 / 3 |
+| 1,000 ms, repeat 1 | 3 / 3 | 16 | 6,234 | 1,156 | 3 / 3 |
+| 1,000 ms, repeat 2 | 0 / 3 | 32 | 2,859 | 1,141 | 0 / 0 |
+| 5,000 ms, repeat 1 | 1 / 3 | 94 | 11,438 | 5,328 | 3 / 3 |
+| 5,000 ms, repeat 2 | 0 / 3 | 125 | 10,172 | 5,234 | 0 / 3 |
+
+All five snapshots matched their [configured periods](COMMAND_REFERENCE.md#candidate-discovery-timing),
+including three with partial discovery. Each reconstructed phase
+return fell between the final callback sample and the sample after
+the turn. End of scan to return peaked at 250 ms. No cycle was overdue
+at cutoff. Five scans had incomplete CID discovery. One also had
+incomplete kernel discovery. Both six-event runs lost their first
+file, including the otherwise complete second 5,000 ms repeat.
+
+Of 184 completed pairs, 180 showed termination and zero threads. Two
+had unavailable identity in the first 1,000 ms repeat. Two reconciled
+on first observation in the second 5,000 ms repeat and departed before
+the second scan. No repeat succeeded. Requiring an initial revisit or
+a 60,000 ms candidate bound did not pass. The interval between scans
+cannot establish a successful revisit.
+
+**Offline checks.** The reader found no scheduler attempts in eight
+older direct recordings and copies despite their scheduled budget
+ticks. All 416 comparisons of 13 single-file inputs across 32 older
+option combinations matched `daea6ba6`. Changing the expected interval
+by one millisecond prevented all five matches. With digests recomputed,
+365 changes to individual budget or scheduler fields prevented a
+match. In 3 of 15 further changes, adjusting the due tick by 1 ms
+and correcting both related durations preserved the reported maxima
+and percentile buckets. The original file digest rejected all 15.
+
+**Simulation and regression.** A 99-scan control covered unequal queue
+times, delayed returns and 47 aggregate disagreements. The reader
+also checked invalid clocks, period limits and a changed due tick
+that leaves the summaries unchanged. The scheduler suite passed 455
+policy checks, 1,552 scheduler checks, 1,253 simulated batches, 1,792
+residence schedules and 30 file partitions. Release x64 passed 581
+console checks with an observed child copy-on-write page, 114 timeline
+checks, 127 image read checks, 3,116 command checks and 27,194 recording
+replay checks. All 186 public-content tests passed. Wider workloads,
+production signing, physical five-level paging and ASan remain open.
