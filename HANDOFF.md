@@ -2,28 +2,35 @@
 
 ## 2026-12-29 인계 · Gate 0 진행 중 · F03/P02
 
-**마지막 구현 커밋은 `a0304d33`이다. 다음 작업은 KMON 이미지 페이지 권한 검사에서 주소 변환 응답을 검증하고, 결과를 사용하지 않은 이유까지 보존하는 것이다.** 이 인계 커밋에는 문서만 포함한다. 아래의 완료 범위는 개발 브랜치 `main` 기준이다.
+**개발 브랜치 `main`에 `6f0c854f`로 KMON 이미지 권한 검사를 반영했다.** 이전 인계의 로컬 초안 12개 파일은 모두 커밋하고 푸시했다. 다음 작업은 [네이티브 읽기 검증기](tools/test-native-read.py)에 이미지 권한 보고서의 독립 검사를 추가하는 것이다.
 
-### main에서 완료한 항목
+### KMON 이미지 권한 검사에서 완료한 항목
+
+- [주소 변환 응답 검사](user/NativeTranslationObservation.h)는 ABI 17의 응답 길이와 내부 크기, 요청 주소·길이, 변환에 사용한 루트, 페이징 단계와 페이지 범위를 대조한다. 장치 오류와 응답 거부 사유를 구분하며, 거부한 응답은 호출자의 기존 출력값을 바꾸지 않는다.
+- [KMON 검사](user/KernelMonitorVerification.cpp)는 사용자 이미지의 PID 조회와 생성 시각 읽기를 같은 연결에서 확인한다. 한 회차에 최대 4,096개 페이지를 방문하고 최대 4개를 변환한다. 취소나 연결 변경을 감지하면 해당 페이지를 후보로 쓰지 않고 그 위치에서 재개할 수 있도록 커서를 남긴다.
+- [회차별 기록](user/ImagePermissionObservations.h)에서 `coverage.image_permissions` 이벤트의 `image_permission_queries_json`에 응답의 유효성과 후보 판정에 사용했는지를 구분해 남긴다. 커서가 처음으로 돌아왔어도 모든 페이지의 변환 성공을 뜻하지 않는다. [공개 자료 검사](tools/validate-public-content.py)는 여러 줄에 걸친 기록, 이벤트 안에 문자열로 저장된 기록과 잘린 출력도 검사한다.
+
+### 6f0c854f 검증 결과와 범위
+
+- Windows x64 Release 컨트롤러에서 변경의 영향을 받는 컴파일 단위 61개를 다시 빌드했다. 나머지 145개는 직전 완료 빌드의 입력과 객체 파일 해시를 대조했다. 중단됐던 빌드의 결과물은 사용하지 않았다.
+- [네이티브 읽기 시험](tools/native-read-selftest.cpp) 460개에 [이미지 권한 검사](tools/image-permission-selftest.h) 302개가 포함된다. 기본 출력은 기존 14건을 유지한다. 별도의 `--permission-json` 출력 11건은 로컬 Python 검사로 모든 필드를 대조했고, 변형한 28건을 모두 거부했다. 이 독립 검사는 아직 저장소에 포함되지 않았다.
+- 주소 변환 시험 65개와 타임라인 시험 114개가 통과했다. 이벤트 기록 12개 시나리오를 분석했고 전체 자체 시험에서 [KMON 이미지 읽기](user/KmonImageReadSelfTest.cpp) 127개 검사가 통과했다. 보조 실행 파일이 없어 별도 프로세스의 복사 시 쓰기(COW) 시험은 건너뛰었다.
+- [공개 자료 회귀 시험](tools/test-public-content.py) 175개와 커밋 대상 인덱스 1,715개 파일 검사가 통과했다. 연결 종료가 겹치는 상황은 모의 장치로 시험했다. 실제 드라이버의 종료 동작, 매핑 수명과 CPU의 실행 권한은 확인하지 않았다.
+
+### 재개 순서와 남은 검증
+
+1. `git status --short --branch`로 작업 상태를 확인한다. 별도 설계 초안은 변경하거나 스테이징하지 않는다. 비정상 종료 이력이 있으므로 빌드 전 가용 자원을 확인하고 저부하 검증부터 진행한다.
+2. [기본 검증 경로](tools/validate-native-read.ps1)에서 기존 14건 검사를 유지하면서 같은 실행 파일의 `--permission-json` 출력 11건을 별도로 검증한다. [모의 사례](tools/image-permission-selftest.h)를 기준으로 장치 실패와 응답 거부, 부분 읽기, 취소·연결 변경 후 후보와 커서, 집계와 각 페이지의 일치 여부를 확인한다. 상태·집계 변조, 중복 식별자, 원시 주소 노출을 거부하는 반례도 저장소에 남긴다.
+3. 새 검사를 재현한 뒤 아키텍처, 명령어 참조, 검증 기록과 패키지 진행표에 구현 범위와 한계를 반영한다. COW 시험은 보조 실행 파일을 준비한 환경에서 확인한다.
+4. F03/P02에는 장치 내부의 개별 읽기와 원래 상태 보존, 변환 루트 재확인, 다른 수집기로의 적용이 남았다. 실제 장치의 연결 종료·재연결, 5단계 페이징, 관측 지연과 누락, [기존 AddressSanitizer 오류](docs/VALIDATION.md#process-field-receipts-on-2026-12-28)도 추가로 확인해야 한다.
+
+[전체 설계 24절](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#24-우선-실행-순서와-완료-조건)과 [패키지별 진행표](docs/FEATURE_PLAN.md#full-kernel-integration-design-2026-11-06)를 함께 확인한다. Gate 0은 고정·변동 후보 257개와 1,025개에서 장기간 검사되지 않는 후보가 없는지, 누락·거부·실패의 이유를 모두 설명할 수 있는지 확인해야 한다. 이후 Gate 1의 라이브 판정 재현, Gate 2의 객체 관계와 I/O 진단, Gate 3의 실행 증거 검증, Gate 4의 독립 평가와 운영 준비도 각각 종료 조건을 충족해야 한다.
+
+### 앞 단계에서 완료한 항목 · `a0304d33`까지
 
 - KMON에서 [타임라인 수집과 손실](docs/VALIDATION.md#kmon-timeline-admission-on-2026-12-28), [읽기 지연](docs/VALIDATION.md#kmon-timeline-drain-timing-on-2026-12-28), [세션 전체의 후보 관측 공백](docs/VALIDATION.md#candidate-gaps-across-a-kmon-session-on-2026-12-28)을 구분해 기록한다. 느린 비교 이후에도 [두 종류의 프로세스 읽기](docs/VALIDATION.md#paired-process-reads-on-2026-12-28)에 시간을 배정한다.
 - 프로세스 교차 비교에서 [필드 읽기](docs/VALIDATION.md#process-field-receipts-on-2026-12-28), [목록 조회와 정리](docs/VALIDATION.md#process-inventory-calls-on-2026-12-28), [핸들 소유자와 CID 읽기](docs/VALIDATION.md#supplementary-memory-reads-on-2026-12-28)를 같은 검사 회차에 연결했다. [검사 한도와 재시도](docs/VALIDATION.md#process-scan-limits-on-2026-12-28)에는 대기 시간과 반환 길이도 남긴다.
 - [PID 조회 응답 검증](docs/VALIDATION.md#process-lookup-replies-on-2026-12-28)은 장치 오류와 응답 형식 오류를 구분한다. 모의 조회 24건을 대조하고 변형한 보고서 22건을 모두 거부했다. 실제 드라이버 종료 중의 동작은 확인하지 않았다.
-
-### 같은 작업 폴더에만 남은 초안
-
-- 추적 파일 9개를 수정하고 `user/NativeTranslationObservation.h`, `user/ImagePermissionObservations.h`, `tools/image-permission-selftest.h`를 추가했다. 세 파일은 아직 Git에서 추적하지 않는다. 새로 복제한 저장소에는 초안이 없다. 재개 전에 `git status --short --branch`와 `git diff`를 확인하고 세 파일도 직접 검토한다.
-- `DeviceClient`의 주소 변환 응답 검사와 `KernelMonitorVerification.cpp`의 이미지 권한 검사를 연결했다. 한 회차에 최대 4,096개 페이지를 방문하고 최대 4개를 변환한다. 조회 실패, 생성 시각 불일치, 취소 또는 연결 변경 시 해당 결과를 후보 판정에서 제외하는 것이 검증 목표다.
-- 재부팅 직전 빌드 기록에는 컴파일 단위 206개 중 203개만 등록돼 있었다. `main.cpp`, `KernelMonitorVerification.cpp`, `KmonImageReadSelfTest.cpp`가 빠졌고 일부 소스와 프로젝트 파일도 빌드 입력과 달라졌다. 이 기록으로 빌드나 테스트 성공을 판정할 수 없다.
-
-### 재개 순서와 남은 검증
-
-1. 반복된 비정상 종료 이후 개발 환경의 안정성과 가용 자원을 확인한다. 현재 소스 전체를 반영한 새 입력으로 x64 Release를 빌드한다. 중단된 빌드의 빈 객체 파일이나 이전 실행 파일을 검증에 쓰지 않는다.
-2. `tools/test-native-read.py`에 초안의 `--permission-json` 출력 11건을 독립적으로 확인하는 검사를 추가한다. 정상·거부·부분 응답, 연결 변경, 취소, 범위 초과, 다음 회차 시작 위치를 검증한다. 집계나 상태값을 변조한 출력과 원시 주소가 섞인 출력도 거부해야 한다.
-3. 네이티브 읽기와 주소 변환 회귀 시험, KMON 이미지 읽기와 이벤트 기록의 통합 시험을 실행한다. 공개 자료 검사와 문서 갱신을 마친 뒤 변경 범위를 다시 검토하고 검증된 구현만 별도로 커밋한다.
-4. 실제 장치에서 주소 변환의 각 읽기와 원래 상태, 연결 종료·재연결, 5단계 페이징, 관측 지연과 누락을 검증한다. 다른 수집기로의 적용과 [기존 AddressSanitizer 오류](docs/VALIDATION.md#process-field-receipts-on-2026-12-28) 조사도 남았다.
-
-[전체 설계 24절](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#24-우선-실행-순서와-완료-조건)과 [패키지별 진행표](docs/FEATURE_PLAN.md#full-kernel-integration-design-2026-11-06)를 함께 확인한다. Gate 0은 고정·변동 후보 257개와 1,025개에서 장기간 검사되지 않는 후보가 없는지, 누락·거부·실패의 이유를 모두 설명할 수 있는지 확인해야 한다. 이후 Gate 1의 라이브 판정 재현, Gate 2의 객체 관계와 I/O 진단, Gate 3의 실행 증거 검증, Gate 4의 독립 평가와 운영 준비도 각각 종료 조건을 충족해야 한다.
 
 ---
 
