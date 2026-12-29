@@ -12,6 +12,7 @@
 #include "ProcessResolveObservation.h"
 #include "../shared/KnLiveDbgManagedCallbacks.h"
 
+struct NativeConnectionObservation;
 struct NativeTranslationObservation;
 struct ProcessLoggingAction;
 struct TimelineImageReference;
@@ -138,6 +139,7 @@ public:
 
     bool Open(std::wstring* error);
     bool Open(const std::wstring& userDeviceName, std::wstring* error);
+    static NativeConnectionObservation ProbeExistingConnection(std::wstring* error);
     void Close();
     bool Close(DWORD& firstError);
     bool IsOpen() const;
@@ -316,6 +318,7 @@ public:
         std::wstring* error);
 
 private:
+    bool OpenWithStatus(const std::wstring& userDeviceName, std::wstring* error, DWORD& status);
     bool CloseLocked(DWORD* firstError = nullptr);
     auto TimelineControlSender();
     bool ReadTimelineStatus(KNDBG_TIMELINE_STATUS_RESPONSE& response, std::wstring* error);

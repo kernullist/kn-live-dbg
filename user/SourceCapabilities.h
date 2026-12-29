@@ -336,7 +336,7 @@ inline std::wstring RenderSourceCapabilities(const std::wstring& binaryVersion, 
         const wchar_t* availabilityScope = L"not_probed";
         if (compiled) { availabilityScope = L"none"; }
         else if (sampled) { availabilityScope = ScopedProbe::AvailabilityScope; }
-        else if (probe && !probe->NativeProbeAttempted && std::wstring_view(capability.Backend) == L"native")
+        else if (probe && !probe->Native.OpenAttempted && std::wstring_view(capability.Backend) == L"native")
         {
             availabilityScope = L"launch_policy";
         }

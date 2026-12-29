@@ -795,6 +795,24 @@ output-alias protections as named ETLs. These checks apply to writes by the
 running command. A shell can truncate its destination before launch. Saved
 dump reports are private.
 
+### Check the existing native connection
+
+`KnLiveDbg.exe --capabilities --probe` reads its own 32-byte control,
+then attempts the default device once. It does not load a driver.
+`--mode observe --capabilities --probe --allow-residency` limits the test
+to the control range. In this mode `probe.native_connection` is null and
+the launch policy blocks implemented native rows.
+
+For an attempted connection, inspect the [private call results](ARCHITECTURE.md#native-connection-evidence)
+in `probe.native_connection`. `open_win32_status` distinguishes, for example,
+an absent default name (2) from a busy controller (170). Either leaves
+`version_query` and `session_query` null. An attempted query has a delivery
+flag, Win32 code, byte count and a nullable reply. A complete but invalid
+reply stays visible alongside `rejection`. Failed version qualification
+prevents the session query. A null rejection means the connection passed
+both checks. Native availability reaches at most `partial`. Check close
+results separately. Keep the report and its nested replies private.
+
 `process_handles_acquired` and `process_handles_closed` count successful
 Windows calls during the self-probe. A failed close retains its acquisition
 ID and Win32 error in the timeline. `probe_handles_closed` requires equal

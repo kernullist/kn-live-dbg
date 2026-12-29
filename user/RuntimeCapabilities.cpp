@@ -86,28 +86,12 @@ RuntimeCapabilityProbe ProbeOwnedProcessCapabilities()
 RuntimeCapabilityProbe ProbeRuntimeCapabilities()
 {
     auto probe = ProbeOwnedProcessCapabilities();
+    probe.NativeReason.clear();
+    probe.Native = DeviceClient::ProbeExistingConnection(&probe.NativeReason);
+    const auto rejection = probe.Native.Failure(probe.ProcessId);
+    if (rejection && probe.NativeReason.empty())
     {
-        // Never create/start a service, load a driver, enable collection, switch
-        // write mode, or acquire symbols. Another controller may deny this open.
-        DeviceClient device;
-        probe.NativeProbeAttempted = true;
-        probe.NativeReason.clear();
-        probe.NativeSourceOpened = device.Open(&probe.NativeReason);
-        if (probe.NativeSourceOpened)
-        {
-            probe.NativeSourceEpoch = device.ObservationEpoch();
-            probe.NativeContractPassed = device.QueryVersion(&probe.NativeReason);
-            if (probe.NativeContractPassed)
-            {
-                probe.NativeVirtualAddressBits = device.AddressSpace().VirtualAddressBits;
-                probe.NativeReadObservationSupported = device.HasReadObservationContract();
-                probe.NativeTranslationObservationSupported = device.HasTranslationObservationContract();
-                DriverSessionStatus status{};
-                probe.NativeSessionPassed = device.QuerySessionStatus(&status, &probe.NativeReason);
-            }
-            probe.NativeCloseAttempted = true;
-            probe.NativeCloseSucceeded = device.Close(probe.NativeCloseError);
-        }
+        probe.NativeReason = rejection;
     }
     probe.FinishedMs = GetTickCount64();
     return probe;

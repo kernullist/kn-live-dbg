@@ -1677,6 +1677,25 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {f["rule"] for f in findings})
             self.assertFalse(AUDIT.inspect("note.txt", json.dumps(dict(level=1, ntstatus=0)).encode(encoding)))
 
+    def test_private_native_probe_including_detached_calls(self):
+        session = dict(size=24, flags=1, owner_pid=701, current_pid=701, open_handle_count=2, reserved=0)
+        version = dict(size=24, abi=17, major=0, minor=6, max_transfer_bytes=1048576, flags=5)
+        query = dict(delivered=True, win32_status=0, returned_bytes=24, reply=session)
+        failed = dict(delivered=False, win32_status=234, returned_bytes=8, reply=None)
+        report = dict(schema="kn.native_connection_probe.v1", open_win32_status=0,
+                      version_query=dict(query, reply=version), session_query=query, rejection=None)
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            for content in (session, version, query, failed, report, [report], dict(native_connection=None),
+                            dict(schema=report["schema"]), dict(open_win32_status=2),
+                            dict(version_query=None, session_query=None)):
+                text = json.dumps(content, indent=2)
+                for fragment in (text, "log " + text[:-1]):
+                    findings = AUDIT.inspect("copy.txt", fragment.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {f["rule"] for f in findings})
+            for note in (report["schema"], json.dumps(dict(returned_bytes=4, reply=None)),
+                         json.dumps(dict(current_pid=1, open_handle_count=1))):
+                self.assertFalse(AUDIT.inspect("note.txt", note.encode(encoding)))
+
     def test_connection_reports_stay_private_without_slices(self):
         record = dict(schema="kn.native_connection_test.v1", levels=4, rounds=16)
         totals = dict(closed_before_submission=1, call_intervals_overlap=15)

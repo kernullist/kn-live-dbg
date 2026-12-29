@@ -37405,3 +37405,73 @@ for `KmonHuntIndex::NextQueryEpoch`.
 These were local Windows filesystem and user-mode tests. They did not
 test final names beyond 259 units, network shares, other volumes, power
 loss or changes to host long-path policy. No driver was required.
+
+## Native probe qualification on 2026-12-29
+
+The previous `--capabilities --probe` exposed a display reason on a
+failed open. It accepted a sufficiently large session reply without
+requiring a live owner, matching caller or disabled writes. The new
+[connection check](ARCHITECTURE.md#native-connection-evidence) qualifies
+only the snapshot returned to a fresh probe. The ordinary interactive
+connection and driver ABI did not change.
+
+### Simulated call and policy checks
+
+The Release policy harness passed 285 checks. The independent Python
+reader verified 25 synthetic sequences including zero epoch, transport
+errors with plausible output, short and oversized calls, wrong ABI and
+sizes, missing version flags, unknown session fields, write enablement,
+identity and count failures, multiple handles and a failed close. Both
+the default and product modes of the
+[validation script](../tools/validate-runtime-capabilities.ps1) passed.
+Eight invalid invocations or unmet expectations failed as required.
+The native read suite passed its 1,963 driver-free checks. The private
+content scanner passed 180 tests including complete, truncated and
+detached replies in UTF-8 and both UTF-16 byte orders.
+
+### Windows and device observations
+
+The x64 Release controller SHA-256 was
+`72136CD3037F6A92964B256F222BF611D6AADC9735F327652DE6F1C35D1B3767`.
+The lab used the same two [test-signed ABI 17 images](#native-translation-read-status-on-2026-12-29),
+one at a time. The host reported VBS status 2 and security service 2.
+The loader accepted the local test signer. The shell still returned
+`UnknownError` for signature trust. No trust or boot policy was changed.
+A separate elevated lab wrapper managed the temporary services. The
+controller did not load or configure a driver.
+
+| Condition | Observed calls | Native result for implemented rows |
+| --- | --- | --- |
+| No service before and after the test | Open failed with Win32 2, no queries | Unavailable |
+| Older image, before and after releasing the holder | Two 24-byte replies per run, version flags 253 | Partial, translation extension absent |
+| Extended image, before and after releasing the holder | Two 24-byte replies per run, version flags 509 | Partial, translation extension present |
+| Read-only handle held by a separate lab process on each image | Open failed with Win32 170, no queries | Unavailable |
+| Restricted observe with each image running | No native attempt reported | Blocked by launch policy |
+
+In all four positive sessions, the two PIDs matched the collector, owner
+flags were 1, the handle count was 1 and the reserved field was zero.
+All eight service-present reports passed a separate check of the
+32-byte process sample, read set, cleanup and contract rows. The wrapper
+closed each holder, stopped and deleted each owned service, confirmed
+registry and driver absence and rechecked the image hashes. The reader
+rejected 412 missing or mistyped native fields and 166 dropped rows in
+copies of these reports.
+
+The compiled inventory remained byte-identical to the preceding binary
+and the generated matrix matched 83 contracts. The command check covered
+261 routes. Restricted launch passed 362 CLI and 169 output checks. The
+process observer checked four probe calls and 168 concurrent calls. The
+build repeated existing C4456, C4457 and C4244 warnings.
+
+The first full self-test returned 1. The only failing console check was
+`ai-http-redirect-credential-boundary` (580 of 581 passed). The test's
+loopback fixture reported no failing request detail. With pinned runtime
+files and companion, two prior-binary console runs and a new-binary
+console run passed. Both subsequent full new-binary runs returned zero
+including 581 console, 114 timeline and 127 KMON image checks each.
+The first failure remains unexplained. No redirect behavior or timeout
+was changed.
+
+These checks do not establish driver operation coverage, real malformed
+device replies, production signing, LA57, another machine or a validated
+environment. No failed close was induced on the live device.

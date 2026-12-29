@@ -41,14 +41,37 @@ and environment regression remain separate stages. A successful process probe
 marks availability for its control range only; native connection checks are at
 most `partial`. Unsupported VTL1/VMI stays unsupported, other backends stay
 unprobed, and no result grants a validated OS/CPU/security-state combination.
-Handles close before publication; this is a timestamped observation, not a lease
-for subsequent commands. The connection/status queries used by this probe do
-not expose raw NTSTATUS; it preserves their explanation without inventing one.
+The probe tries to close its handles before publication. The result covers
+only the recorded interval. Later commands must qualify their own connections.
+
+### Native connection evidence
+
+The probe uses one fresh `DeviceClient`. A nonzero epoch binds the open and
+two synchronous queries to that client's connection. The private
+`kn.native_connection_probe.v1` object keeps the open error, the result of
+each submitted call and the first rejection. An unsubmitted query is null.
+A failed call can still have a byte count. Only successful, exactly sized
+transfers expose a typed reply. See Microsoft's
+[DeviceIoControl](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-deviceiocontrol)
+and [GetLastError](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror)
+contracts. The probe keeps Win32 status separately from display text. It
+has no raw NTSTATUS for these calls.
+
+The version must declare the ABI 17 response size, single controller and
+default write denial. Unknown optional version bits are preserved. Only a
+qualified version leads to a session query. This reply must also declare
+its exact size, report an active owner, at least one open handle and the
+collector PID for both owner and current caller. Write enablement, unknown
+session flags or a nonzero reserved field disqualify the session. Multiple
+handles in the same process are possible. Close results are independent
+of the earlier observation. The probe never enables writes or configures
+the device. The restricted observe route omits the entire native attempt.
+
 `native_read_observation_contract` and `native_translation_observation_contract`
 report separate optional flags after a valid version reply. Neither flag
 proves that a native read or an address translation succeeded.
-Runtime reports contain
-identity/address evidence and are rejected by the public-content scanner.
+Runtime reports and detached connection replies are private. See the
+[test procedure](MANUAL_TEST_CHECKLIST.md#native-probe-qualification).
 
 ### Local trace CPU inventory
 

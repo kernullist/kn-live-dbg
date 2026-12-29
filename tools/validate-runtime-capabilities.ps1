@@ -1,6 +1,14 @@
-param([switch]$Sanitize)
+param(
+    [switch]$Sanitize,
+    [string]$Product,
+    [ValidateSet('any', 'absent', 'busy', 'legacy', 'extended')][string]$ExpectNative = 'any'
+)
 
 $ErrorActionPreference = 'Stop'
+if (!$Product -and $ExpectNative -ne 'any')
+{
+    throw '-ExpectNative requires -Product'
+}
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot 'msvc-validation-environment.ps1')
 $validationEnvironment = Get-MsvcValidationEnvironment -Sanitize:$Sanitize
@@ -23,3 +31,17 @@ Set-Content -LiteralPath $batch -Value ("@echo off`r`n" + $command + "`r`nexit /
 if ($LASTEXITCODE -ne 0) { throw "Runtime capability policy compilation failed: $LASTEXITCODE" }
 & $exe
 if ($LASTEXITCODE -ne 0) { throw "Runtime capability policy controls failed: $LASTEXITCODE" }
+$options = @('--policy-exe', $exe)
+if ($Product)
+{
+    $options += @('--exe', (Resolve-Path -LiteralPath $Product).Path, '--expect-native', $ExpectNative.ToLowerInvariant())
+}
+else
+{
+    $options += '--controls-only'
+}
+& python -I -B (Join-Path $PSScriptRoot 'test-runtime-capabilities.py') @options
+if ($LASTEXITCODE -ne 0)
+{
+    throw "Runtime capability oracle failed: $LASTEXITCODE"
+}

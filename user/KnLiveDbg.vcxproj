@@ -396,6 +396,7 @@
     <ClInclude Include="BundleObservationSource.h" />
     <ClInclude Include="NativeObservationSource.h" />
     <ClInclude Include="NativeReadObservation.h" />
+    <ClInclude Include="NativeConnectionObservation.h" />
     <ClInclude Include="TranslationReceipt.h" />
     <ClInclude Include="TranslationReceiptJson.h" />
     <ClInclude Include="DumpReadObservationJson.h" />

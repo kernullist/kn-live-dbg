@@ -316,6 +316,26 @@ failed reads must not count as successful revisits. Preserve slow API overruns,
 incomplete inventories and every unverified candidate. The owned driver-free
 controls do not establish this live host result.
 
+## Native probe qualification
+
+Run `pwsh -NoProfile -File tools/validate-runtime-capabilities.ps1` for
+the simulated calls and the independent JSON check. No driver or product
+executable is required. Check both paths on a known test host with
+`-Product .\x64\Release\KnLiveDbg.exe -ExpectNative absent` when the
+default device is absent. Expect Win32 2 with both queries unsubmitted.
+
+With an approved, already running ABI 17 test service, repeat with
+`-ExpectNative legacy` for the read extension alone or `extended` for
+both read and translation extensions. Require both 24-byte replies,
+matching collector and owner, closed handles and no native sample claim.
+In a separate owned process hold a read-only open on the test device
+without sending any requests. Run with `-ExpectNative busy`. Require
+Win32 170, then close the holder and repeat the positive check. Every
+product run also checks the restricted observe route, where native calls
+must stay unsubmitted. The test never manages the service. Verify cleanup
+of the owned lab service separately and repeat the absent case. See the
+[observed results](VALIDATION.md#native-probe-qualification-on-2026-12-29).
+
 ## Native session policy
 
 For typed translation, run `tools/validate-translation-receipts.ps1 -Sanitize`

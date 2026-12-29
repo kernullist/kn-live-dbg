@@ -2925,8 +2925,14 @@ CANDIDATE_ARRIVAL_FIELDS = (
 )
 IMAGE_PERMISSION_SCHEMAS = ("kn.image_permission_queries.v1", "kn.image_permission_queries.v2",
                             "kn.image_permission_queries.v3", "kn.native_connection_test.v1",
-                            "kn.native_connection_test.v2")
+                            "kn.native_connection_test.v2", "kn.native_connection_probe.v1")
 IMAGE_PERMISSION_FIELDS = (
+    frozenset(("native_connection",)),
+    frozenset(("open_win32_status",)),
+    frozenset(("version_query", "session_query")),
+    frozenset(("delivered", "win32_status", "returned_bytes", "reply")),
+    frozenset(("abi", "major", "minor", "max_transfer_bytes", "flags")),
+    frozenset(("owner_pid", "current_pid", "open_handle_count")),
     frozenset(("image_permission_queries_json",)),
     frozenset(("root_revalidated", "entry_read_status_available")),
     frozenset(("reply_valid", "translated_bytes", "all_user", "any_nx")),
@@ -2938,6 +2944,8 @@ IMAGE_PERMISSION_FIELDS = (
     frozenset(("result", "lookup", "creation_read", "start_ms", "end_ms")),
 )
 IMAGE_PERMISSION_MARKERS = (*IMAGE_PERMISSION_SCHEMAS, '"image_permission_queries_json"',
+                            '"native_connection"', '"open_win32_status"', '"session_query"',
+                            '"returned_bytes"', '"max_transfer_bytes"', '"open_handle_count"',
                             '"entry_read_status_available"', '"reply_valid"', '"call_intervals_overlap"',
                             '"process_recheck"', '"creation_read"', '"walk_receipt"', '"walk_status"', '"ntstatus"')
 NESTED_EVIDENCE_OBJECT_START = re.compile(r'(\{)\s*"')

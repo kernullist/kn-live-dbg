@@ -1,5 +1,17 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-29 · Gate 0 P04·P14 기본 장치 연결 판정
+
+**비공개 이미지 게시 수정은 `4bd171a5`까지 원격 `main`과 일치했다.** [연결 보고서](docs/ARCHITECTURE.md#native-connection-evidence)는 장치 열기와 두 조회의 Win32 결과, 실제 반환 길이, 완전한 응답과 거부 이유를 보존한다. 소유자·호출자·쓰기 금지·핸들 수를 확인해도 장치 가용성의 상한은 `partial`이다. [시험 기록](docs/VALIDATION.md#native-probe-qualification-on-2026-12-29)에 모의 응답 25개와 실제 ABI 17 두 빌드의 연결·점유 거부·재연결·제한 모드를 구분했다. 임시 서비스 두 건은 제거됐다.
+
+### 재개 순서
+
+1. [F02·F06](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)의 지원 행렬을 점검한다. 지금은 요건과 한계만 달라지면 문서 일치 검사가 지나간다. 주소 형태와 실제 읽기, 포인터 슬롯 폭과 decoder 범위를 분리하고 실제 계약에서 문서 변경을 검출한다.
+2. [기본 검사와 제품 옵션](docs/MANUAL_TEST_CHECKLIST.md#native-probe-qualification)을 분리한다. 독립적인 장치 시험은 등록·점유·해제·정리를 모두 확인한다. 전체 자체 시험의 로컬 HTTP 리다이렉트 검사에서 발생한 첫 실패의 원인은 미확정이다.
+3. P01 일반 탐색의 부하·기한, P16 독립 분모, VS1 추가 참조 연결과 P07 시계·세대 경계를 이어간다. 실제 LA57·큰 페이지·물리 복사 오류와 AddressSanitizer는 미검증이다. Gate 0부터 4까지 전체 종료 판정은 보류한다.
+
+---
+
 ## 2026-12-29 · P06 긴 임시 경로에서 비공개 이미지 게시
 
 **[자체 DLL 판정 재생](docs/VALIDATION.md#owned-image-replay-on-2026-12-29)은 `e039ad92`까지 원격 `main`과 일치했다.** 직전 인수인계의 긴 경로 문제를 수정했다. [검증된 비공개 저장소 경로](docs/ARCHITECTURE.md#pending-paths-for-private-image-members)에만 확장 경로 표기를 적용한다. 기존 파일 교체 금지, 쓰기 전 실제 핸들 검사와 읽기 시 해시 확인을 유지했다.

@@ -1,5 +1,6 @@
 #include "../user/SourceCapabilities.h"
 #include "trace-cpu-selftest.h"
+#include "native-connection-probe-selftest.h"
 
 #include <iostream>
 #include <sddl.h>
@@ -61,11 +62,7 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 3 && std::wstring(argv[1]) == L"--deny-self-probe") { return RunDeniedSelfProbe(argv[2]) ? 0 : 2; }
     if (argc == 2 && std::wstring(argv[1]) == L"--native-connection-json")
     {
-        RuntimeCapabilityProbe connected;
-        connected.NativeProbeAttempted = true;
-        connected.NativeSourceOpened = true;
-        connected.NativeContractPassed = true;
-        connected.NativeSessionPassed = true;
+        const auto connected = native_probe_tests::Connected();
         return WriteCapabilityJson(SourceCapabilitiesJson(L"fixture", &connected)) ? 0 : 2;
     }
     if (argc == 2 && std::wstring(argv[1]) == L"--unicode-json")
@@ -85,6 +82,12 @@ int wmain(int argc, wchar_t** argv)
             std::cerr << "FAIL " << name << "\n";
         }
     };
+    const bool emit = argc == 2 && std::wstring(argv[1]) == L"--probe-controls-json";
+    native_probe_tests::Run(check, emit);
+    if (emit)
+    {
+        return failed == 0 ? 0 : 1;
+    }
     const auto available = [](const RuntimeCapabilityProbe* p, const wchar_t* backend, const wchar_t* impl = L"implemented")
     {
         return std::wstring(CapabilityAvailability(impl, backend, p));
@@ -143,13 +146,18 @@ int wmain(int argc, wchar_t** argv)
 
     RuntimeCapabilityProbe probe;
     check(available(&probe, L"native") == L"blocked_by_policy", "unsolicited native probe cannot grant availability");
-    probe.NativeProbeAttempted = true;
+    const auto valid = native_probe_tests::Connected();
+    probe.ProcessId = valid.ProcessId;
+    probe.Native.OpenAttempted = true;
+    probe.Native.OpenError = ERROR_FILE_NOT_FOUND;
     check(available(&probe, L"native") == L"unavailable", "failed open");
-    probe.NativeSourceOpened = true;
+    probe.Native.Opened = true;
+    probe.Native.OpenError = ERROR_SUCCESS;
+    probe.Native.Epoch = valid.Native.Epoch;
     check(available(&probe, L"native") == L"unavailable", "open is not ABI validation");
-    probe.NativeContractPassed = true;
+    probe.Native.Version = valid.Native.Version;
     check(available(&probe, L"native") == L"unavailable", "ABI is not session validation");
-    probe.NativeSessionPassed = true;
+    probe.Native.Session = valid.Native.Session;
     check(available(&probe, L"native") == L"partial", "connection is not scanner support");
     check(available(&probe, L"native", L"experimental") == L"partial", "connection does not qualify experimental interposition");
     check(available(&probe, L"native", L"unsupported") == L"unsupported", "native connection cannot enable VTL1");
@@ -172,12 +180,12 @@ int wmain(int argc, wchar_t** argv)
     const auto json = RuntimeCapabilityProbeJson(probe);
     const auto reports = [&](const std::wstring& field) { return RuntimeCapabilityProbeJson(probe).find(field) != std::wstring::npos; };
     check(reports(L"\"native_close_succeeded\":null") && reports(L"\"probe_handles_closed\":false"), "opened device needs a close result");
-    probe.NativeCloseAttempted = true;
-    probe.NativeCloseError = ERROR_ACCESS_DENIED;
+    probe.Native.CloseAttempted = true;
+    probe.Native.CloseError = ERROR_ACCESS_DENIED;
     check(reports(L"\"native_close_win32_status\":5") && reports(L"\"native_close_succeeded\":false") &&
         reports(L"\"probe_handles_closed\":false"), "failed device close preserved");
-    probe.NativeCloseSucceeded = true;
-    probe.NativeCloseError = ERROR_SUCCESS;
+    probe.Native.Closed = true;
+    probe.Native.CloseError = ERROR_SUCCESS;
     probe.ProcessHandlesAcquired = 2;
     probe.ProcessHandlesClosed = 1;
     check(reports(L"\"probe_handles_closed\":false"), "unmatched process reference prevents closure claim");

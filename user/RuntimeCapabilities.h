@@ -1,6 +1,7 @@
 #pragma once
 
 #include "McpJson.h"
+#include "NativeConnectionObservation.h"
 #include "ObservationSource.h"
 
 #include <cstdint>
@@ -23,16 +24,7 @@ struct RuntimeCapabilityProbe
     std::wstring ProcessReadSetJson = L"null";
     std::wstring ProcessHandleTimelineJson = L"null";
     uint64_t ProcessHandlesAcquired = 0, ProcessHandlesClosed = 0;
-    bool NativeProbeAttempted = false;
-    bool NativeSourceOpened = false;
-    bool NativeContractPassed = false;
-    bool NativeSessionPassed = false;
-    uint64_t NativeSourceEpoch = 0;
-    uint32_t NativeVirtualAddressBits = 0;
-    bool NativeReadObservationSupported = false;
-    bool NativeTranslationObservationSupported = false;
-    bool NativeCloseAttempted = false, NativeCloseSucceeded = false;
-    DWORD NativeCloseError = ERROR_SUCCESS;
+    NativeConnectionObservation Native;
     std::wstring NativeReason;
 };
 
@@ -149,10 +141,12 @@ inline const wchar_t* CapabilityAvailability(const std::wstring& implementation,
     }
     if (backend == L"native")
     {
-        if (!probe->NativeProbeAttempted) { return L"blocked_by_policy"; }
+        if (!probe->Native.OpenAttempted)
+        {
+            return L"blocked_by_policy";
+        }
         // Device/ABI/session checks do not qualify any layout, read or scanner.
-        return probe->NativeSourceOpened && probe->NativeContractPassed && probe->NativeSessionPassed
-            ? L"partial" : L"unavailable";
+        return probe->Native.Failure(probe->ProcessId) ? L"unavailable" : L"partial";
     }
     return L"not_probed";
 }
@@ -161,10 +155,10 @@ inline std::wstring CapabilityProbeStagesJson(const std::wstring& backend,
     const RuntimeCapabilityProbe* probe)
 {
     const bool process = probe != nullptr && backend == L"process_handle";
-    const bool native = probe != nullptr && probe->NativeProbeAttempted && backend == L"native";
+    const bool native = probe != nullptr && probe->Native.OpenAttempted && backend == L"native";
     const auto quote = mcpjson::Quote;
     const wchar_t* source = process && probe->ProcessHandleAttempted ? (probe->ProcessSourceOpened ? L"passed" : L"failed") :
-        native ? (probe->NativeSourceOpened ? L"passed" : L"failed") : L"not_probed";
+        native ? (probe->Native.Opened ? L"passed" : L"failed") : L"not_probed";
     const wchar_t* sample = process && probe->ProcessReadAttempted ?
         (probe->ProcessReadPassed ? L"passed" : L"failed") : L"not_probed";
     return L"{\"source_opened\":" + quote(source) + L",\"sample_read\":" + quote(sample) +
@@ -178,15 +172,27 @@ inline std::wstring RuntimeCapabilityProbeJson(const RuntimeCapabilityProbe& pro
     std::wstring actions = L"[";
     if (probe.ProcessReadAttempted) { actions += L"\"owned_process_handle_and_read\""; }
     else if (probe.ProcessHandleAttempted) { actions += L"\"owned_process_handle_attempt\""; }
-    if (probe.NativeProbeAttempted)
+    const auto& device = probe.Native;
+    const bool qualified = !device.VersionFailure();
+    const auto flags = device.Version.Value.Flags;
+    if (device.OpenAttempted)
     {
         if (actions.size() > 1) { actions += L","; }
-        if (probe.NativeContractPassed) { actions += L"\"existing_native_device_open_and_status\""; }
-        else if (probe.NativeSourceOpened) { actions += L"\"existing_native_device_open_and_version\""; }
-        else { actions += L"\"existing_native_device_open_attempt\""; }
+        if (device.Session.Attempted)
+        {
+            actions += L"\"existing_native_device_open_and_status\"";
+        }
+        else if (device.Version.Attempted)
+        {
+            actions += L"\"existing_native_device_open_and_version\"";
+        }
+        else
+        {
+            actions += L"\"existing_native_device_open_attempt\"";
+        }
     }
     actions += L"]";
-    return L"{\"scope\":" + mcpjson::Quote(probe.NativeProbeAttempted ?
+    return L"{\"scope\":" + mcpjson::Quote(device.OpenAttempted ?
         L"owned_process_range_and_native_connection_only" : L"owned_process_range_only") + L","
         L"\"clock_domain\":\"collector_GetTickCount64\",\"started_ms\":" + std::to_wstring(probe.StartedMs) +
         L",\"finished_ms\":" + std::to_wstring(probe.FinishedMs) +
@@ -204,21 +210,22 @@ inline std::wstring RuntimeCapabilityProbeJson(const RuntimeCapabilityProbe& pro
         L",\"process_handles_acquired\":" + std::to_wstring(probe.ProcessHandlesAcquired) +
         L",\"process_handles_closed\":" + std::to_wstring(probe.ProcessHandlesClosed) +
         L",\"process_address_shape\":\"legacy_la48_probe_only_not_active_paging_detection\","
-        L"\"native_probe_attempted\":" + boolean(probe.NativeProbeAttempted) +
-        L",\"native_source_opened\":" + boolean(probe.NativeSourceOpened) +
-        L",\"native_contract_passed\":" + boolean(probe.NativeContractPassed) +
-        L",\"native_session_passed\":" + boolean(probe.NativeSessionPassed) +
-        L",\"native_source_epoch\":" + std::to_wstring(probe.NativeSourceEpoch) +
-        L",\"native_virtual_address_bits\":" + (probe.NativeContractPassed ? std::to_wstring(probe.NativeVirtualAddressBits) : L"null") +
-        L",\"native_read_observation_contract\":" + (probe.NativeContractPassed ? boolean(probe.NativeReadObservationSupported) : L"null") +
+        L"\"native_probe_attempted\":" + boolean(device.OpenAttempted) +
+        L",\"native_source_opened\":" + boolean(device.Opened) +
+        L",\"native_contract_passed\":" + boolean(qualified) +
+        L",\"native_session_passed\":" + boolean(!device.Failure(probe.ProcessId)) +
+        L",\"native_source_epoch\":" + std::to_wstring(device.Epoch) +
+        L",\"native_connection\":" + device.Json(probe.ProcessId) +
+        L",\"native_virtual_address_bits\":" + (qualified ? (flags & KNDBG_VERSION_FLAG_LA57_ACTIVE ? L"57" : L"48") : L"null") +
+        L",\"native_read_observation_contract\":" + (qualified ? boolean((flags & KNDBG_VERSION_FLAG_READ_OBSERVATION) != 0) : L"null") +
         L",\"native_translation_observation_contract\":" +
-            (probe.NativeContractPassed ? boolean(probe.NativeTranslationObservationSupported) : L"null") +
+            (qualified ? boolean((flags & KNDBG_VERSION_FLAG_TRANSLATION_OBSERVATION) != 0) : L"null") +
         L",\"native_reason\":" + mcpjson::Quote(probe.NativeReason) +
-        L",\"native_close_win32_status\":" + (probe.NativeCloseAttempted ? std::to_wstring(probe.NativeCloseError) : L"null") +
-        L",\"native_close_succeeded\":" + (probe.NativeCloseAttempted ? boolean(probe.NativeCloseSucceeded) : L"null") +
+        L",\"native_close_win32_status\":" + (device.CloseAttempted ? std::to_wstring(device.CloseError) : L"null") +
+        L",\"native_close_succeeded\":" + (device.CloseAttempted ? boolean(device.Closed) : L"null") +
         L",\"native_raw_status_available\":false,\"probe_handles_closed\":" +
-        boolean(probe.ProcessHandlesAcquired == probe.ProcessHandlesClosed && (!probe.NativeSourceOpened ||
-            (probe.NativeCloseAttempted && probe.NativeCloseSucceeded))) + L","
+        boolean(probe.ProcessHandlesAcquired == probe.ProcessHandlesClosed && (!device.Opened ||
+            (device.CloseAttempted && device.Closed && device.CloseError == ERROR_SUCCESS))) + L","
         L"\"observer_actions\":" + actions + L","
         L"\"driver_load_requested\":false,\"symbol_network_requested\":false,"
         L"\"mutation_requested\":false,\"validation\":\"not_performed_for_target_environment\"}";

@@ -4,6 +4,7 @@
 #include "ProcessLoggingObservation.h"
 #include "CommandInput.h"
 #include "NativeHandleSnapshot.h"
+#include "NativeConnectionObservation.h"
 #include "NativeTranslationObservation.h"
 #include "SessionWritePolicy.h"
 
@@ -50,9 +51,16 @@ bool DeviceClient::Open(std::wstring* error)
 
 bool DeviceClient::Open(const std::wstring& userDeviceName, std::wstring* error)
 {
+    DWORD status = ERROR_SUCCESS;
+    return OpenWithStatus(userDeviceName, error, status);
+}
+
+bool DeviceClient::OpenWithStatus(const std::wstring& userDeviceName, std::wstring* error, DWORD& status)
+{
     std::lock_guard<std::mutex> session(sessionMutex_);
     std::lock_guard<std::mutex> lock(managedCallbackMutex_);
     bool ok = false;
+    status = ERROR_SUCCESS;
 
     do
     {
@@ -60,6 +68,7 @@ bool DeviceClient::Open(const std::wstring& userDeviceName, std::wstring* error)
 
         if (userDeviceName.empty())
         {
+            status = ERROR_INVALID_NAME;
             if (error != nullptr)
             {
                 *error = L"device name is empty";
@@ -78,9 +87,10 @@ bool DeviceClient::Open(const std::wstring& userDeviceName, std::wstring* error)
 
         if (device_ == INVALID_HANDLE_VALUE)
         {
+            status = GetLastError();
             if (error != nullptr)
             {
-                *error = DeviceErrorText(L"CreateFileW device failed", GetLastError());
+                *error = DeviceErrorText(L"CreateFileW device failed", status);
             }
             break;
         }
@@ -91,6 +101,27 @@ bool DeviceClient::Open(const std::wstring& userDeviceName, std::wstring* error)
     } while (false);
 
     return ok;
+}
+
+NativeConnectionObservation DeviceClient::ProbeExistingConnection(std::wstring* error)
+{
+    // Keep one fresh, unshared client for the whole observation. Neither
+    // reply populates a reusable client's negotiated state.
+    DeviceClient device;
+    NativeConnectionObservation result;
+    result.OpenAttempted = true;
+    result.Opened = device.OpenWithStatus(KNDBG_USER_DEVICE_NAME, error, result.OpenError);
+    if (result.Opened)
+    {
+        result.Epoch = device.ObservationEpoch();
+        result.Query([&](DWORD code, void* buffer, DWORD size, DWORD* returned, DWORD* status)
+        {
+            return device.Ioctl(code, buffer, 0, size, returned, error, status, true);
+        });
+        result.CloseAttempted = true;
+        result.Closed = device.Close(result.CloseError);
+    }
+    return result;
 }
 
 void DeviceClient::Close()
