@@ -3824,6 +3824,34 @@ observations. Only compare collector start and end in the collector's
 own clock domain. [Replay results](VALIDATION.md#cid-coverage-across-scans-on-2026-12-30)
 show how a batch-only denominator misses interrupted attempts.
 
+### Final resident image progress
+
+The [progress reader](../tools/kmon_image_progress.py) joins each
+`coverage.image_progress` row before final drain to the scheduling
+snapshot by boot, PID, creation time, image base and path. A kernel
+entry can have zero PID and creation time. The join covers resident
+cache entries. A retained key may have a new reference episode.
+The reader checks time order, the origin of observation debt and the
+episode of the last gap-free comparison before crediting the current
+work. Missing detail beyond the 64-row or 65,536 UTF-16 unit limits
+leaves the result unmatched. The report excludes the work keys.
+
+Each executable range stops at a page boundary and can be shorter
+than a page. Check the position and remaining ranges, byte counts,
+disjoint ranges and minimum page count independently. A rejected
+reference can reset a cursor and invalidate a whole cycle. An unloaded
+reference contributes no known pages and still counts in the denominator.
+A new cycle can have a nonzero remaining count after earlier completion.
+The previous completion record can also describe the current cursor
+at the end of a cycle. Never add the two sets of byte counters.
+
+Scheduling turns include preparation. The reader compares the sum with
+watched and background selections, allowing missing turns from evictions.
+An exact read can qualify a header without comparing any executable bytes.
+A completed comparison can find a change. See the [recording check](COMMAND_REFERENCE.md#resident-image-progress)
+and [device results](VALIDATION.md#resident-image-progress-on-2026-12-30)
+for the separate denominators.
+
 ### Memory reads inside process inventories
 
 During the cross-view scan the CID collector receives the

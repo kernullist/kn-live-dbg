@@ -1493,6 +1493,8 @@ def cid_recording_controls(run, source):
 def recording_controls(run, case, end):
     rows = native_rows(case, end)
     cid_recording_controls(run, rows)
+    images = runpy.run_path(str(SCRIPT.with_name("test-kmon-image-progress.py")))
+    images["image_controls"](run, rows, API, reject)
     epoch = json.loads(rows[1]["evidence"]["process_reads_json"])["connection_epoch"]
 
     def encode(items):
@@ -1630,7 +1632,7 @@ def cli(steady, churn, failed, controls, distribution):
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
         def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False, recording=None,
-                next_logs=(), period=None, default_rotation=False, phases=False, cid=False):
+                next_logs=(), period=None, default_rotation=False, phases=False, cid=False, images=False):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
@@ -1649,6 +1651,8 @@ def cli(steady, churn, failed, controls, distribution):
                 args.append("--require-scan-phases")
             if cid:
                 args.append("--require-cid")
+            if images:
+                args.append("--require-image-progress")
             if default_rotation:
                 args.append("--require-default-rotation")
             whole = hashlib.sha256(raw)

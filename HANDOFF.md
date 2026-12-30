@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P16 · 최종 이미지 작업과 현재·마지막 순회의 바이트 대조
+
+`972636ee`에서 이어갔다. [검증 결과](docs/VALIDATION.md#resident-image-progress-on-2026-12-30), [판독 명령](docs/COMMAND_REFERENCE.md#resident-image-progress)과 [집계 기준](docs/ARCHITECTURE.md#final-resident-image-progress)을 참조한다.
+
+- **구현**은 `--require-recording`과 `--require-image-progress`로 최종 작업의 식별 정보·잔여 범위·순회·바이트·관측 시각을 대조한다. `matched`와 현재 전 항목의 비교가 끝난 `passed`를 구분한다. 기준 파일 미확보와 상세 기록 생략을 미검증으로 유지한다.
+- **기존 실제 장치 기록** 6개 13,403행에서 144개 작업 중 2개는 기준 파일 미확보, 85개는 준비 후 미시도, 57개는 검사에 진입했다. 46개가 순회를 마쳤으나 모두 실패 또는 제외 바이트가 남았다. 잔여 범위는 70,866개 중 44,260개다. 6개 모두 집계는 일치했고 이미지 요구는 종료 코드 3이었다. 새 장치 실행은 없었다.
+- **검증**은 원본의 메모리 복사본 변형 96건과 모의 변형 64건을 거부했다. 기본 프로세스 검증과 공개 내용 시험 186건이 통과했다.
+
+### 재개 순서
+
+1. 같은 기록에서 이미지 읽기 집합과 순회 명세의 게시 결과, 누락과 중단을 독립 대조한다. 파일 보존과 재생은 별도로 검증한다.
+2. 일반 후보 첫 성공·재방문, CID 일부 미수집, 이미지 미검증 바이트가 남았다. 대규모 동시 시험은 [자원 보호 종료](docs/VALIDATION.md#fixed-job-rotation-on-2026-12-30) 이후 충분한 여유를 확인하고 진행한다. 연결 교체, 100 MiB 자연 교체·슬롯 재사용, ASan 초기화 실패도 남아 있다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 운영·독립 평가를 이어간다. Gate 0은 진행 중이다.
+
 ## 2026-12-30 · Gate 0 P01/P16 · 전체 검사 회차의 CID 수집과 전송 집계
 
 `00f48829`에서 이어갔다. [검증 결과](docs/VALIDATION.md#cid-coverage-across-scans-on-2026-12-30), [판독 명령](docs/COMMAND_REFERENCE.md#cid-coverage-across-scans)과 [분모와 비용](docs/ARCHITECTURE.md#cid-coverage-across-process-scans)을 참조한다.

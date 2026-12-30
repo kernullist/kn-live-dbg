@@ -360,6 +360,15 @@ history and a mixed-origin summary separately. Repeat the [closed-log
 controls](VALIDATION.md#cid-coverage-across-scans-on-2026-12-30)
 with a changed status count and altered transfer lengths.
 
+Run the [resident image check](COMMAND_REFERENCE.md#resident-image-progress)
+on the same closed files. Recompute remaining ranges per resident entry
+and keep unloaded references in the denominator. Compare a complete
+cycle, a cycle with gaps, the next partial cycle and a replaced reference.
+Check omission of the 65th detail and a rotation inside the progress rows.
+On separate rehashed copies, change a cursor, overlap failed and skipped
+ranges, shift a read across a page boundary, or move a row after the
+final drain. Confirm rejection and compare the [recorded results](VALIDATION.md#resident-image-progress-on-2026-12-30).
+
 Repeat with `--require-outcomes` alone and with the revisit requirement.
 Compare the [decision counts](VALIDATION.md#candidate-boundary-outcomes-on-2026-12-29)
 with both lifetime samples in the controlled fixture. Check exit time

@@ -1399,7 +1399,8 @@ def recording_rows(parts, digest, rotations, boundaries=None):
 
 
 def read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period=None,
-               require_default_rotation=False, *, observe_row=None, require_scan_phases=False, require_cid=False):
+               require_default_rotation=False, *, observe_row=None, require_scan_phases=False, require_cid=False,
+               require_image_progress=False):
     require(1 <= len(parts) <= ROTATION_COUNT)
     require(not require_default_rotation or len(parts) > 1)
     maximum = ROTATION_BYTES if len(parts) > 1 else 256 << 20
@@ -1410,7 +1411,11 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
     receipt = None
     require(period is None or parts[0][2] is not None)
     require(period is not None or not require_scan_phases)
-    require(not require_cid or parts[0][2] is not None)
+    require(not (require_cid or require_image_progress) or parts[0][2] is not None)
+    images = None
+    if require_image_progress:
+        api = runpy.run_path(str(Path(__file__).with_name("kmon_image_progress.py")))
+        images = api["ImageProgress"](evidence)
     recording = RecordingCheck(period, require_scan_phases, require_cid) if parts[0][2] is not None else None
     if recording:
         require_outcomes = True
@@ -1422,6 +1427,8 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
         if recording:
             require(receipt is None)
             recording.add(row)
+            if images:
+                images.add(row)
         if batches and row["kind"] == "coverage.process_reads":
             require(receipt is None)
             batches.add(row)
@@ -1449,6 +1456,8 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
     receipt["receipt_sha256"] = digest.hexdigest()
     if recording:
         receipt["recording"] = recording.finish(receipt["batches"])
+        if images:
+            receipt["image_progress"] = images.finish(receipt["recording"])
         if recording.cid:
             receipt["cid"] = recording.cid.finish(receipt["batches"], receipt["recording"])
         if rotations:
@@ -1469,7 +1478,7 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
 
 def live_log(path, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False,
              recording_sha256=None, *, next_logs=(), period=None, require_default_rotation=False,
-             require_scan_phases=False, require_cid=False):
+             require_scan_phases=False, require_cid=False, require_image_progress=False):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
@@ -1487,7 +1496,8 @@ def live_log(path, limit=None, require_initial_revisit=False, require_batches=Fa
             sources.append((file, stream, before))
             parts.append((stream, before[2], expected))
         receipt = read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period,
-                             require_default_rotation, require_scan_phases=require_scan_phases, require_cid=require_cid)
+                             require_default_rotation, require_scan_phases=require_scan_phases, require_cid=require_cid,
+                             require_image_progress=require_image_progress)
         for file, stream, before in sources:
             require(before == version(os.fstat(stream.fileno())) == version(file.stat()))
         return receipt
@@ -1519,10 +1529,14 @@ def main():
                         help="measure the first callback dispatch and last driver pass against process scan waits")
     parser.add_argument("--require-cid", action="store_true",
                         help="require complete CID publication and reconcile retries and reads for every scan")
+    parser.add_argument("--require-image-progress", action="store_true",
+                        help="reconcile the final resident image cursors and require gap-free current cycles")
     args = parser.parse_args()
     period = args.require_scan_period_ms
     if args.require_cid and not args.require_recording:
         parser.error("--require-cid requires --require-recording")
+    if args.require_image_progress and not args.require_recording:
+        parser.error("--require-image-progress requires --require-recording")
     if args.require_scan_phases and period is None:
         parser.error("--require-scan-phases requires --require-scan-period-ms")
     if period is not None and (not args.require_recording or not 1000 <= period < 1 << 32):
@@ -1541,12 +1555,14 @@ def main():
                       args.require_batches, args.require_outcomes, args.require_recording,
                       next_logs=[(Path(name), value.lower()) for name, value in args.next_log], period=period,
                       require_default_rotation=args.require_default_rotation,
-                      require_scan_phases=args.require_scan_phases, require_cid=args.require_cid)
+                      require_scan_phases=args.require_scan_phases, require_cid=args.require_cid,
+                      require_image_progress=args.require_image_progress)
     print(json.dumps(result, separators=(",", ":")))
     missed = (("budget" in result and not result["budget"]["passed"]) or
               (args.require_default_rotation and not result["default_rotation"]["passed"]) or
               (args.require_scan_phases and not result["scan_phases"]["passed"]) or
               (args.require_cid and not result["cid"]["passed"]) or
+              (args.require_image_progress and not result["image_progress"]["passed"]) or
               (period is not None and not result["scan_schedule"]["passed"]) or
               (args.require_initial_revisit and not result["initial_revisit"]["passed"]) or
               (args.require_batches and not result["batches"]["passed"]) or

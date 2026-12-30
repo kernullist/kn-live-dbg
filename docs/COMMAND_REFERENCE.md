@@ -10854,6 +10854,37 @@ returns 3 with the report. Contradictory evidence returns 1 and a
 missing required option returns 2. See the [device replay](VALIDATION.md#cid-coverage-across-scans-on-2026-12-30)
 for a file with complete CID coverage and no successful initial revisit.
 
+<a id="resident-image-progress"></a>
+
+**Check final resident image progress**
+
+```powershell
+python -I -B tools/analyze-candidate-gaps.py --live-log $log --require-recording $savedSha256 --require-image-progress
+```
+
+Supply the SHA-256 saved at closure. Include any further closed files
+with `--next-log` in order. The check can run together with `--require-cid`
+and the scan timing checks. The output adds `image_progress`.
+
+| Field | Meaning |
+| --- | --- |
+| `unloaded`, `loaded_unattempted` | No page denominator yet, or reference ready without a sweep attempt |
+| `scheduled`, `traversed`, `at_end` | Attempted sweep, at least one traversal, current cursor at end |
+| `total_pages`, `remaining_pages` | Known executable ranges and unvisited ranges in current cycles |
+| `current`, `last_cycle` | Byte counts in current cycles and each entry's most recent completed cycle. These sets overlap |
+| `last_cycle_with_gaps` | Last completed cycles with failed or skipped bytes |
+| `current_gap_free` | Complete current comparisons with no pending attempt and a matching episode |
+| `matched` | Recording and resident snapshot reconciled with complete details |
+| `passed` | Matched, nonempty and every resident comparison currently gap-free |
+
+A missing snapshot, omitted details or an unfinished comparison leaves
+the requirement unmet (exit 3). A contradictory cursor or range fails
+the read (exit 1). Missing `--require-recording` is an option error
+(exit 2). The recording requirement also applies to a passing image
+result. Evicted work and deferred admissions remain separate. Neither
+a gap-free comparison nor a low remaining count certifies unchanged
+bytes, execution or durable storage. See [worked results](VALIDATION.md#resident-image-progress-on-2026-12-30).
+
 <a id="default-recording-rotation"></a>
 
 **Check the 100 MiB boundary**

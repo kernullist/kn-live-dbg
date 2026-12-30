@@ -39965,3 +39965,49 @@ changes and reported missing history and mixed cost origins as
 unmatched. The larger suite passed 455 policy checks, 1,552
 scheduler checks, 1,253 batches across 27 simulated sessions and
 1,792 residence histories. All 186 public-content tests passed.
+
+## Resident image progress on 2026-12-30
+
+**Device recording replay.** Reopened the six closed files from the
+[CID study](#cid-coverage-across-scans-on-2026-12-30) on the lab PC.
+Each file matched its saved SHA-256 and ring export. The [image check](COMMAND_REFERENCE.md#resident-image-progress)
+reconciled all final progress rows with their resident details and
+pipeline counters. Each file returned 3 when the image requirement was
+added to the recording check alone. Adding scan timing, CID and initial
+revisit requirements also returned 3. No new driver session ran.
+
+| Trial | Resident | Attempted | Traversed | At end | Known ranges | Remaining | Maximum debt (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First probe | 26 | 9 | 7 | 6 | 12,141 | 10,316 | 171,797 |
+| Second probe | 27 | 10 | 9 | 9 | 12,185 | 5,878 | 227,641 |
+| Full rotation | 31 | 18 | 15 | 15 | 12,674 | 6,284 | 365,750 |
+| Bounded return | 27 | 9 | 8 | 7 | 12,185 | 6,741 | 239,187 |
+| Epoch correction | 25 | 8 | 6 | 5 | 12,111 | 6,649 | 216,516 |
+| Short job trial | 8 | 3 | 1 | 1 | 9,570 | 8,392 | 80,562 |
+| Total across recordings | 144 | 57 | 46 | 43 | 70,866 | 44,260 | 365,750 |
+
+The 13,403 events contained 144 progress rows. Counts across files
+can include repeated work. Two references had no page denominator.
+Another 85 had loaded without an attempted sweep. The 858 background
+turns included preparation, with zero watched turns, deferred admissions
+or evictions. The 57 attempted entries all recorded an exact read.
+For 51 of those the current cycle had zero compared bytes.
+
+There were 54 completed cycles across 46 entries. Summing just the
+most recent completion for each of those entries gives 99,074,560
+requested bytes, 78,904,320 compared, 20,006,912 failed and 163,328
+skipped. Every last completion had gaps. Three entries had started
+another cycle. Current totals across all 144 entries were 290,040,320
+requested bytes, 83,057,664 compared, 25,639,936 failed and 163,328
+skipped. Every entry remained pending. Publication, retained content,
+all-image discovery and general detection require separate evidence.
+
+**Review and simulation.** Rejected 96 rehashed changes in memory
+on copies of the device records. The Release run of
+`tools/validate-hidden-process.ps1` rejected 64 rehashed synthetic
+changes. Controls covered short final ranges, overlapping classifications,
+page boundaries, a reference replacement, a discarded cycle, a split
+recording, 64 complete details and one omission at 65 entries. The
+suite passed 455 policy and 1,552 scheduler checks, 19 CID pairs and
+1,110 CID mutations, 1,253 batches in 27 simulated sessions and
+1,792 residence histories. All 186 public-content tests passed.
