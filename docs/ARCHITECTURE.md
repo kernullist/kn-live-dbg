@@ -4047,6 +4047,18 @@ the selected qualification windows with the background scan execution
 windows. Touching endpoints contribute zero. A positive duration shows
 overlapping intervals. Serial device calls within them remain possible.
 
+The [boundary overlap](VALIDATION.md#concurrent-257-child-roster-on-2026-12-30)
+uses each ordinal's before-start and after-finish ticks. All checked
+pairs in a batch include the shared comparison interval. Their union
+therefore spans the earliest start to the latest finish even if
+individual calls occur in a different order. Intersect that union
+with disjoint scan windows to count elapsed time once. Separately,
+find the first positive scan ending after each pair starts. A start
+before the pair's end gives one hit, even across multiple scans.
+Report zero-duration pairs separately. Only the allowed pass supplies
+successful observations. The denied pass can overlap while every
+child remains unobserved.
+
 Keep the independent first and repeat counts with each workload.
 [The device run](VALIDATION.md#owned-visits-during-background-scans-on-2026-12-30)
 illustrates how every selected child can be revisited while the ordinary

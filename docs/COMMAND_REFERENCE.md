@@ -10781,8 +10781,8 @@ background copy to 100 MiB. Use four distinct files. The report binds
 both identical background copies and the ordinal ledger by digest.
 The concurrent profile expects two denied rounds, a 5,000 ms period
 and a 60,000 ms gap limit. Follow with ten allowed rounds for 24 or
-257 children, or 22 for 1,025. Only the small profile has a completed
-[device run with the worker](VALIDATION.md#fixed-job-rotation-on-2026-12-30).
+257 children, or 22 for 1,025. See the [24-child trial](VALIDATION.md#owned-visits-during-background-scans-on-2026-12-30)
+and the [257-child trial](VALIDATION.md#concurrent-257-child-roster-on-2026-12-30).
 Read `denied.expected` as a check that denied requests produced no
 visits. `control_passed` also requires FIFO admission, the allowed
 visits, at least 5,000 ms from finish to the next start and a positive
@@ -10791,6 +10791,16 @@ background execution. `background.passed` independently requires a
 matched complete recording and schedule, successful initial revisits
 and coverage within the limit. The output includes analysis overruns
 for context. The elapsed overlap cannot establish simultaneous I/O.
+
+Compare `allowed_overlap` for entire batches with `allowed_boundary_overlap`
+for individual qualification intervals. The latter counts a pair once
+if its duration inside any scan is positive. `children` counts distinct
+ordinals with such a pair. `repeated_children` requires two or more
+overlapping pairs per child. `elapsed_ms` counts the union of the
+overlaps once. `zero_ms_pairs` identifies intervals with no measurable
+duration at the clock's resolution. The corresponding denied counts
+describe attempts only. The control still evaluates the whole-batch
+overlap, spacing, admission order and roster-wide visits.
 
 Exit 0 requires both workloads to meet these checks. Exit 3 prints the
 separate results when a criterion fails. Exit 1 withholds output for a

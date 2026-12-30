@@ -39966,6 +39966,66 @@ unmatched. The larger suite passed 455 policy checks, 1,552
 scheduler checks, 1,253 batches across 27 simulated sessions and
 1,792 residence histories. All 186 public-content tests passed.
 
+## Concurrent 257-child roster on 2026-12-30
+
+**New device run.** The [two earlier stops](#fixed-job-rotation-on-2026-12-30)
+remain interrupted. With the driver absent, 36 samples over about
+three minutes showed 8,567 to 8,872 MiB of available memory. Another
+30 seconds of checks stayed above 8 GiB. The fresh run retained the
+4,096 MiB available-memory and 6,144 MiB commit guards and the job
+limit. The pinned test driver loaded on x64 build 28000 with test
+signing and VBS active. The local signature status was `UnknownError`
+with the expected WDK test signer. This supplies no production trust
+result. The final session query showed one owner handle, the original
+connection epoch and writes disabled.
+
+All 257 waiting children started in 2,219 ms. The job peaked at
+245,320 KiB, with a sampled minimum of 8,336 MiB available. Two denied
+rounds recorded 512 policy denials, 256 unavailable pairs, one child
+without an attempt and zero scalar reads. After a fresh start, ten
+allowed rounds performed 1,280 paired checks with 1,290 deferred slots.
+All 257 had a first success by batch 3 and a repeat by batch 5.
+Five children had four successes and 252 had five. There were 1,023
+revisits. The longest scheduling gap was 15,141 ms. The shortest
+inter-batch wait was 5,015 ms.
+
+The [independent reader](COMMAND_REFERENCE.md#replay-owned-visits)
+matched the ordinal ledger (110,990 bytes), the closed file and its
+identical ring export (1,395 rows, 4,930,754 bytes each) against the
+pinned report. The selected control passed. The ordinary worker
+completed seven batches, with complete CID collection and 445,777
+transport results. It had two first successes, no revisits, 126
+exit-and-zero-thread results and one unavailable identity. All 18
+retained initial candidates still awaited a first success. The longest
+gap was 78,735 ms. The joint result was exit 3. Of eight resident
+image entries, three were attempted and one traversed. There were
+8,456 remaining ranges of 9,570 and no complete comparison.
+
+**Pair overlap.** A second calculation on the two device records
+intersected sets of individual milliseconds. It reproduced the
+[reader's counts](ARCHITECTURE.md#owned-visits-during-background-scans)
+without using its interval lookup.
+
+| Children | Allowed pairs | Zero ms | Overlapping pairs | One or more per child | Two or more per child | Scans | Union (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 24 | 240 | 24 | 96 | 24 | 24 | 4 | 62 |
+| 257 | 1,280 | 4 | 508 | 257 | 249 | 4 | 93 |
+
+Eight of the 257 children had just one overlap, 247 had two and
+two had three. Neither denied pass had a positive overlap. The
+durations include time between the two boundary samples. These
+figures cannot establish concurrent device calls.
+
+**Cleanup.** All 257 children exited normally. The job reported zero
+active processes after 92,422 ms. The monitor stopped in 1,719 ms.
+The service stopped and was deleted. Separate queries found no test
+driver, registration, worker, waiting child or project CLR trace.
+
+**Simulation.** The Release process suite matched a millisecond-set
+oracle for 1,001 ordered scan window combinations. The 24, 257 and
+1,025 child fixtures, 30 rehashed changes, 1,253 candidate batches in
+27 simulated sessions and 186 public-content tests passed.
+
 ## Resident image progress on 2026-12-30
 
 **Device recording replay.** Reopened the six closed files from the

@@ -311,7 +311,11 @@ cannot certify coverage. Check the service, traces and remaining
 children even if startup succeeded and the last scan returned. The
 [isolated pair](COMMAND_REFERENCE.md#replay-owned-visits) uses shorter
 spacing and omits the worker. Keep the two [interrupted attempts](VALIDATION.md#fixed-job-rotation-on-2026-12-30)
-open until a complete concurrent capture is available.
+separate from the [completed 257-child capture](VALIDATION.md#concurrent-257-child-roster-on-2026-12-30).
+Check the union of the private before/after intervals and count distinct
+children with at least one and at least two positive overlaps. Rebuild
+these sets independently of the whole-batch totals. Include a zero-length
+pair, an endpoint-only intersection and a pair spanning two scans.
 
 **Closed sessions and controller tests**
 

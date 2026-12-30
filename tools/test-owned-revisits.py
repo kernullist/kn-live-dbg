@@ -186,7 +186,34 @@ def isolated_controls(path):
     assert not run(changed, 3)[1]["fifo_matched"]
 
 
+def boundary_controls():
+    # Compare against sets of individual milliseconds. Include tied
+    # boundaries, a repeated child and two scans crossing the same pair.
+    rows = [dict(times=[[0, 0, 5, 1], [1, 1, 4, 1], [2, 2, 2, 1], [3, 2, 5, 1]]),
+            dict(times=[[1, 6, 8, 1], [0, 5, 9, 1], [3, 6, 7, 1]])]
+    pairs = [(key, set(range(a, b))) for row in rows for key, a, b, _ in row["times"]]
+    covered = set().union(*(span for _, span in pairs))
+    checks = 0
+    for a in range(11):
+        for b in range(a, 11):
+            for c in range(b, 11):
+                for d in range(c, 11):
+                    windows = [(a, b), (c, d)]
+                    scans = [set(range(x, y)) for x, y in windows]
+                    ticks = set.union(*scans)
+                    hits = [key for key, span in pairs if span & ticks]
+                    result = API["boundary_overlap"](rows, windows)
+                    assert result == dict(scans=sum(bool(s & covered) for s in scans),
+                                          elapsed_ms=len(ticks & covered), pairs=7, zero_ms_pairs=1,
+                                          overlapping_pairs=len(hits), children=len(set(hits)),
+                                          repeated_children=sum(hits.count(k) > 1 for k in set(hits)))
+                    checks += 1
+    assert checks == 1001
+    print(f"Simulated pair overlap passed for {checks} scan window combinations")
+
+
 def controls(cases, schedule):
+    boundary_controls()
     with tempfile.TemporaryDirectory(prefix="owned-revisits-") as name:
         paths = {k: Path(name) / f"{k}.jsonl" for k in ("report", "selected", "recording", "snapshot")}
         isolated_controls(paths["report"])
@@ -220,6 +247,10 @@ def controls(cases, schedule):
         assert result["fifo_matched"] and result["allowed"]["all_repeat_batch"] == 2
         assert result["allowed_overlap"] == dict(scans=1, elapsed_ms=10)
         assert result["denied_overlap"] == dict(scans=1, elapsed_ms=10)
+        for mode, total in (("allowed", 240), ("denied", 48)):
+            assert result[mode + "_boundary_overlap"] == dict(scans=1, elapsed_ms=10, pairs=total,
+                                                              zero_ms_pairs=0, overlapping_pairs=24,
+                                                              children=24, repeated_children=0)
         cli("0" * 64, 1)
         cli("a" * 63, 2)
         cli(pin, 1, snapshot=paths["recording"])
@@ -241,6 +272,7 @@ def controls(cases, schedule):
         stopped = steady["rounds"][2]["batch"]
         result = cli(save(simulated(steady, schedule, offset=stopped["finished_ms"] - stopped["started_ms"] + 3000)), 3)
         assert not result["control_passed"] and not result["allowed_overlap"]["elapsed_ms"]
+        assert not result["allowed_boundary_overlap"]["overlapping_pairs"]
         assert API["overlap"]([dict(started=5, finished=10)], [(1, 5), (10, 11)]) == dict(scans=0, elapsed_ms=0)
 
         for n, rounds, first, repeated in ((257, 10, 3, 5), (1025, 22, 9, 17)):

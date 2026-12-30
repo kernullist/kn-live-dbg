@@ -1,7 +1,8 @@
 """Verify fixed owned-job visits with a closed KMON recording or an isolated pair of trials."""
 
 import argparse
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from contextlib import ExitStack
 import hashlib
 import json
@@ -252,6 +253,31 @@ def overlap(rows, windows):
     return dict(scans=sum(span > 0 for span in spans), elapsed_ms=sum(spans))
 
 
+def boundary_overlap(rows, windows):
+    # Replay has checked that every before/after pair contains the common
+    # comparison interval. Their union is a single interval per batch.
+    active = [(a, b) for a, b in windows if a < b]
+    ends = [end for _, end in active]
+    envelopes = []
+    hits = Counter()
+    pairs = zero = 0
+    for row in rows:
+        times = row["times"]
+        envelopes.append(dict(started=min(t[1] for t in times), finished=max(t[2] for t in times)))
+        for key, start, end, _ in times:
+            pairs += 1
+            if start == end:
+                zero += 1
+                continue
+            # Count each pair once, even when it crosses multiple scans.
+            index = bisect_right(ends, start)
+            if index < len(active) and active[index][0] < end:
+                hits[key] += 1
+    return dict(**overlap(envelopes, active), pairs=pairs, zero_ms_pairs=zero,
+                overlapping_pairs=sum(hits.values()), children=len(hits),
+                repeated_children=sum(n >= 2 for n in hits.values()))
+
+
 def rotation(denied, allowed, size):
     # Both passes start fresh with the same roster. No member has new
     # priority. Denials cannot earn a retry slot until the third round.
@@ -310,6 +336,8 @@ def analyze(report, sha256, selected, recording, snapshot):
     controlled = ordered and negative["expected"] and positive["expected"] and spacing >= PERIOD and shared["elapsed_ms"] > 0
     return dict(schema="kn.owned_revisits.v1", report_sha256=sha256, period_ms=PERIOD, max_candidate_gap_ms=GAP_LIMIT,
                 denied=negative, allowed=positive, fifo_matched=ordered, minimum_spacing_ms=spacing, allowed_overlap=shared,
+                allowed_boundary_overlap=boundary_overlap(allowed, windows),
+                denied_boundary_overlap=boundary_overlap(denied, windows),
                 denied_overlap=overlap(denied, windows), control_passed=controlled, background=native,
                 passed=controlled and native["passed"])
 
