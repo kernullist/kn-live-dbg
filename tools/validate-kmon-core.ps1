@@ -1,9 +1,28 @@
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
-    [switch]$Sanitize
+    [switch]$Sanitize,
+    [ValidateNotNullOrEmpty()][string]$PressureInput,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$PressureSha256,
+    [ValidateNotNullOrEmpty()][string]$WaitControlInput,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$WaitControlSha256
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('PressureInput') -ne $PSBoundParameters.ContainsKey('PressureSha256') -or
+    $PSBoundParameters.ContainsKey('WaitControlInput') -ne $PSBoundParameters.ContainsKey('WaitControlSha256'))
+{
+    throw 'Each native pressure recording requires its own saved SHA-256'
+}
+$ordinaryArgs = @()
+$controlArgs = @()
+if ($PressureInput)
+{
+    $ordinaryArgs = @('--input', (Resolve-Path -LiteralPath $PressureInput).Path, '--sha256', $PressureSha256)
+}
+if ($WaitControlInput)
+{
+    $controlArgs = @('--control', (Resolve-Path -LiteralPath $WaitControlInput).Path, $WaitControlSha256)
+}
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot 'msvc-validation-environment.ps1')
 $validationEnvironment = Get-MsvcValidationEnvironment -Sanitize:$Sanitize
@@ -113,10 +132,15 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "idle load controls failed: $LASTEXITCODE"
 }
-& python (Join-Path $PSScriptRoot 'test-idle-load-campaign.py')
+& python (Join-Path $PSScriptRoot 'test-idle-load-campaign.py') @ordinaryArgs
 if ($LASTEXITCODE -ne 0)
 {
     throw "idle load campaign controls failed: $LASTEXITCODE"
+}
+& python (Join-Path $PSScriptRoot 'test-writer-wait.py') @controlArgs
+if ($LASTEXITCODE -ne 0)
+{
+    throw "writer wait controls failed: $LASTEXITCODE"
 }
 & python (Join-Path $PSScriptRoot 'test-analysis-scheduling.py') --core-exe $exe
 if ($LASTEXITCODE -ne 0)

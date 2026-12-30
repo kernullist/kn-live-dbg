@@ -2637,6 +2637,34 @@ places the reading before this writer waited. The post and notification
 offsets are null when there was no eligible publication. Use the
 [wait breakdown](#inspect-analysis-waits) for the complete request.
 
+### Check one writer wait control
+
+Use [the private recording procedure](BENCHMARK_CORPUS.md#collect-a-writer-wait-control)
+and the saved SHA-256 for the exact file. The [reader](../tools/analyze-writer-wait.py)
+accepts the ordinary v11 pressure recording or the separately
+marked delayed consumer. Select the original mode explicitly.
+
+```powershell
+python -I -B tools/analyze-writer-wait.py --input $delayed --sha256 $delayedHash --mode pressure-wait
+python -I -B tools/analyze-writer-wait.py --input $ordinary --sha256 $ordinaryHash --mode pressure
+```
+
+Inspect each exit code and JSON report separately. Exit 0 requires
+all six diagnostic maxima within the inclusive reference limits.
+Exit 2 with a report indicates an excess or inconclusive coverage.
+Argument errors can also exit 2, without a report. Invalid inputs,
+including a mode or digest mismatch, exit 1 without a report.
+The ordinary recording can legitimately have a null
+`maxima.writer_wait_us` and zero `maxima.run_wait_us`. The delayed
+control must show a positive initial wait.
+
+`wait_gate` covers the delay before the first consumer poll.
+`waits` lists the actual page waits. Each includes the duration to
+the first removal, time from that removal to relief and the remaining
+time to resume. Keep these [measurements](ARCHITECTURE.md#writer-wait-control-before-the-first-poll)
+separate from the synchronous KMON event log and the results of
+registered evaluations.
+
 ### Inspect analysis waits
 
 Run the current main x64 Release build on owned test inputs. The

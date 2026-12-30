@@ -4807,7 +4807,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     const bool observeFlush = imageMode == L"pressure-recheck-writer";
     const bool routedRecheck = observeFlush || imageMode == L"pressure-recheck-routed";
     const bool recheck = routedRecheck || imageMode == L"pressure-recheck-direct";
-    const bool pressure = recheck || early || cycles || midpoint || imageMode == L"pressure";
+    const bool waitControl = imageMode == L"pressure-wait";
+    const bool pressure = waitControl || recheck || early || cycles || midpoint || imageMode == L"pressure";
+    std::wstring waitGate;
     const bool handoff = pressure || imageMode == L"handoff";
     const bool idleLoad = handoff || imageMode == L"timer" || imageMode == L"signal";
     const bool preparationLoad = idleLoad || imageMode == L"blocking" || imageMode == L"overlap";
@@ -5529,6 +5531,28 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     // Change only the launch order. Dispatch and close times
                     // establish whether the writer made progress during the scan.
                     if (mixed && writerFirst) { publishWave(0); }
+                    if (mixed && waitControl)
+                    {
+                        // Delay only the owned consumer. Polling the ordinary
+                        // wait marker neither drains the queue nor wakes it.
+                        const auto begin = ObservationPublicationNowUs();
+                        const auto until = GetTickCount64() + 30000;
+                        auto first = run.PublicationTimings.PageWait();
+                        while (!first && GetTickCount64() < until)
+                        {
+                            Sleep(1);
+                            first = run.PublicationTimings.PageWait();
+                        }
+                        const auto seen = ObservationPublicationNowUs();
+                        require(first.has_value(), "writer-wait-timeout");
+                        // Require the same wait to span a measurable interval.
+                        Sleep(10);
+                        require(run.PublicationTimings.PageWait() == first, "writer-wait-lost");
+                        const auto gateRelease = ObservationPublicationNowUs();
+                        waitGate = L",\"wait_gate\":{\"begin_us\":" + number(begin) +
+                            L",\"first_wait_us\":" + number(*first) + L",\"seen_us\":" + number(seen) +
+                            L",\"release_us\":" + number(gateRelease) + L"}";
+                    }
                     if (mixed && priority)
                     {
                         // The writer is already running. Restore the consumer
@@ -6035,6 +6059,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
         wakes ? L"\"schema\":\"kn.pressure_wakes_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         observeFlush ? L"\"schema\":\"kn.flush_observer_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         recheck ? L"\"schema\":\"kn.routed_pressure_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
+        waitControl ? L"\"schema\":\"kn.writer_wait_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) + waitGate :
         idleLoad ? L"\"schema\":\"kn.idle_load_test.v11\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :

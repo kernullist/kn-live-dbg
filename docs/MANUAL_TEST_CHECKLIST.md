@@ -394,6 +394,12 @@ file digest and source evidence for that case.
   clears or rotation, compare bytes in their original order. Reject
   an adjacent row swap even with its updated digest. Check recording
   order, source completeness and scan timing separately.
+- Run [both pressure controls](BENCHMARK_CORPUS.md#collect-a-writer-wait-control)
+  with no driver. Preserve separate digests. Check the delay markers,
+  wait before the first removal, crossings and resume. Compare the
+  individual and cumulative limits at equality and one microsecond
+  above. If no wait occurred, require a missing individual maximum.
+  Reject the delayed control as an ordinary campaign recording.
 - Check [deadline accounting](ARCHITECTURE.md#candidate-scan-deadlines)
   at 9,999 and 10,000 ms. Include a late dispatch, a late start after
   an on-time dispatch and a deadline after entry with and without

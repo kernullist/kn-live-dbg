@@ -1,5 +1,20 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P09/P16 · 증거 게시 작업자의 대기 경계
+
+`6f431fd4`에서 이어갔다. [원본 수집](docs/BENCHMARK_CORPUS.md#collect-a-writer-wait-control), [판독 절차](docs/COMMAND_REFERENCE.md#check-one-writer-wait-control), [시험 결과](docs/VALIDATION.md#writer-wait-controls-on-2026-12-30)를 참조한다.
+
+- **구현**은 `--self-test idle-load pressure-wait`에서 소비자의 첫 인출을 제어한다. 작업자, 큐 깊이 기준 384와 일반 압력 설정은 유지했다. 별도 판독기는 저장 해시, 부하 종류, 큐 삽입·인출과 페이지별 기록을 대조한다. 기록 순서 대기와는 별개다.
+- **모의 시험**은 250,000μs와 앞뒤 1μs, 두 건의 합계만 초과하는 경우를 포함했다. 대기 미관측 시 개별 최댓값은 미측정으로 남기고 누적 시간은 0으로 계산한다. 일반 부하의 누락이 등록 시험에서 통과로 바뀌지 않는다.
+- **실제 작업자·합성 입력**으로 이 PC에서 드라이버를 내리고 x64 Release를 실행했다. 예비 시험에서 대기 18,311μs를 확인했다. 변수 이름 경고를 고친 뒤 통제·일반·일반·통제 순서로 실행했다. 두 통제 시험은 큐 깊이 385, 대기 29,368μs와 20,645μs였고 두 번째 인출에서 기준 아래로 내려갔다. 두 일반 시험은 최대 256, 대기 0건으로 판독 종료값 2다. 별도 통제 기록은 일반 평가에서 거부됐다.
+- **검증 범위**는 일반 원본 3개와 통제 원본 2개의 재검사, 잘못된 해시와 변형 7종, 코어 기본 검증과 저장 입력을 사용하는 선택 검사를 포함한다. 실제 장치 부하·일반 부하의 자연 발생 대기 상한과 사전 등록 평가의 공백은 남아 있다.
+
+### 재개 순서
+
+1. 경쟁 부하의 최초 확인과 재방문을 검증한다. 커널과 API 양쪽에 보이는 정상 프로세스는 생성 힌트만 추가해도 후보가 되지 않는다. [직접 선정한 작업 개체의 자식](docs/MANUAL_TEST_CHECKLIST.md#owned-process-candidate-lab)과 백그라운드에서 실제로 선별된 후보를 구분한다. 종료·스레드 0·정책 거부·미확인 분모는 유지한다.
+2. 드라이버 목록과 첫 콜백 구간 전후 시간, CID와 백그라운드 이미지 범위를 검증한다. 실제 연결 교체, 100 MiB 자연 교체와 슬롯 재사용, ASan 초기화 실패 등도 남아 있다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07, 운영·권한·보존과 독립 평가를 이어간다. Gate 0은 진행 중이다.
+
 ## 2026-12-30 · Gate 0 P09/P16 · 기본 100 MiB 동시 기록과 교체
 
 `1dd57fbd`에서 이어갔다. [판독 기준](docs/ARCHITECTURE.md#checking-the-default-log-rotation-threshold), [실행 방법](docs/COMMAND_REFERENCE.md#default-recording-rotation), [검증 결과](docs/VALIDATION.md#default-log-rotation-on-2026-12-30)를 참조한다.

@@ -39680,3 +39680,74 @@ among 18 initial candidates. Maximum queue times were 3,656 and
 3,625 ms. Adding the initial revisit and 60 s gap requirements
 returned 3 in both. Natural full-size turnover, five-slot reuse at
 the default threshold and production latency bounds remain open.
+
+## Writer wait controls on 2026-12-30
+
+The [earlier ordinary runs](#periodic-candidate-dispatch-on-2026-12-29)
+had no writer wait sample. Testing a maximum against a missing
+measurement caused the old equality control to fail. The revised
+[coverage check](../tools/test-idle-load-campaign.py) tests equality
+on measured metrics only. Even at a configured limit of zero a
+missing maximum must stay null and the verdict inconclusive if no
+other metric exceeded its limit.
+
+### Native development runs on synthetic input
+
+No driver was loaded. This test exercised the real capture writer
+and analysis consumer with owned test inputs. The new
+[delayed consumer](ARCHITECTURE.md#writer-wait-control-before-the-first-poll)
+holds off the first poll and has a dedicated recording type. The
+ordinary run uses the original v11 pressure mode. Neither contributes
+an attempt to a registered comparison.
+
+The exploratory build recorded a wait of 18,311 microseconds on
+page 191 and zero waits in its ordinary control. A local name shadowed
+a cleanup variable. We renamed it, rebuilt x64 Release and used
+`B36983ED18A3E015` for all four subsequent runs. Both builds
+recorded separate EFS files and digests. Each mixed trial had
+2,069 insertions and 2,069 removals with no drops.
+
+| Run | Consumer | Peak | First removal | Removal to relief | Relief to resume | Total wait | Inside space wait |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Delayed | 385 | 29,097 | 21 | 250 | 29,368 | 29,367 |
+| 2 | Ordinary | 256 | — | — | — | 0 | — |
+| 3 | Ordinary | 256 | — | — | — | 0 | — |
+| 4 | Delayed | 385 | 20,361 | 18 | 266 | 20,645 | 20,645 |
+
+All durations in the table are microseconds. Each delayed run
+had one wait on page 191. The first removal left 384 events.
+The second crossed the threshold. Both waits met the individual
+and per-run 250,000 microsecond thresholds. Across the four
+runs the largest poll gap was 228,837 microseconds, page-to-image
+delay 370,459 microseconds, read-to-close delay 962,498 microseconds
+and shutdown count 98. The two delayed controls each returned 0.
+The ordinary files each had a zero total and a null individual
+maximum. Both returned 2 with an inconclusive diagnostic report.
+The absence of waits in these runs cannot establish an upper bound.
+
+### Review and verification
+
+The [new reader](COMMAND_REFERENCE.md#check-one-writer-wait-control)
+replayed all six files. It checks the same wait against the
+independent page and diagnostic queue timelines. The test separately
+checked the delayed recordings against their own measured maximum
+and one microsecond on either side. It rejected seven altered
+records per run, a wrong digest and a wrong mode. The ordinary
+campaign rejected both delayed controls. Three ordinary inputs,
+including an earlier zero-wait file, passed all ten replay controls.
+The campaign did not receive any fabricated wait value.
+
+Simulated checks covered equality at 250,000 microseconds, a
+one-microsecond excess and multiple shorter waits that exceeded
+only the cumulative limit. The controller passed its unconnected
+tests and 27,171 recording replay checks. The [core checks](BENCHMARK_CORPUS.md#collect-a-writer-wait-control)
+passed 503 scheduling cases and 122,485 independent checks.
+Without paths the two ordinary replay tests and one delayed replay
+test were skipped. Supplying separate path and digest pairs ran
+all ten campaign and three wait tests without skips. The four
+incomplete argument pairs and an incorrect file digest were
+rejected. The public-content suite passed all 186 tests.
+The [registered comparisons](#queue-depth-and-writer-waits-on-2026-12-21)
+retain their missing individual wait measurements and original
+verdicts. A natural positive wait in the ordinary workload, actual
+device pressure and production bounds remain open.

@@ -2184,6 +2184,52 @@ chosen inputs and snapshot. They cannot establish the registration
 time, authenticate the producer or detect a replacement of the entire
 series together with both trusted hashes.
 
+## Collect a writer wait control
+
+Use an owned x64 Release controller with the driver unloaded.
+Use a fresh private directory and keep command output and hashes
+private. Run one child at a time. The workloads use synthetic
+input and real local workers. The [delayed consumer](ARCHITECTURE.md#writer-wait-control-before-the-first-poll)
+is a development control outside the registered pressure series.
+
+```powershell
+$ordinary = Join-Path $private 'pressure.json'
+$delayed = Join-Path $private 'pressure-wait.json'
+foreach ($mode in 'pressure', 'pressure-wait')
+{
+    $out = Join-Path $private "$mode.json"
+    $err = Join-Path $private "$mode.err"
+    if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $err))
+    {
+        throw 'Use fresh output paths'
+    }
+    $p = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -Wait `
+        -ArgumentList '--self-test','idle-load',$mode `
+        -RedirectStandardOutput $out -RedirectStandardError $err
+    if ($p.ExitCode -ne 0 -or (Get-Item -LiteralPath $err).Length)
+    {
+        throw 'Fixture failed'
+    }
+}
+$ordinaryHash = (Get-FileHash -LiteralPath $ordinary -Algorithm SHA256).Hash
+$delayedHash = (Get-FileHash -LiteralPath $delayed -Algorithm SHA256).Hash
+```
+
+Save both digests separately. [Replay](COMMAND_REFERENCE.md#check-one-writer-wait-control)
+each with its original mode. For the integrated Release checks,
+supply either or both pairs of paths and saved digests.
+
+```powershell
+.\tools\validate-kmon-core.ps1 -Configuration Release `
+    -PressureInput $ordinary -PressureSha256 $ordinaryHash `
+    -WaitControlInput $delayed -WaitControlSha256 $delayedHash
+```
+
+Without recordings the synthetic boundary checks still run.
+Passing the tests means the checks reproduced the expected
+accounting. Record missing values and any overrun separately.
+See the [development runs](VALIDATION.md#writer-wait-controls-on-2026-12-30).
+
 ## Compare two idle-load builds
 
 Use [the paired controller](../tools/paired_idle_load.py) with two distinct, trusted local

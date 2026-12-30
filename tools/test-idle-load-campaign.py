@@ -214,7 +214,7 @@ class Campaign(unittest.TestCase):
     def test_saved_input(self):
         if INPUT is None:
             self.skipTest("supply --input for the native replay control")
-        raw = INPUT.read_bytes()
+        raw = INPUT
         data = json.loads(raw)
         self.register(6, version=int(data["schema"].split(".v")[-1]))
         self.attempt(2, raw)
@@ -229,20 +229,27 @@ class Campaign(unittest.TestCase):
         self.assertEqual(result["observed"], 1)
         self.assertEqual(result["exceeded_slots"], [2])
 
-    def test_saved_input_equality(self):
+    def test_saved_input_measured_limits(self):
         if INPUT is None:
-            self.skipTest("supply --input with at least one writer wait")
-        raw = INPUT.read_bytes()
+            self.skipTest("supply --input for native metric coverage")
+        raw = INPUT
         report = runpy.run_path(str(TOOL.with_name("analyze-analysis-load.py")))["read"](raw)
         limits = dict(poll_gap_us=report["idle_timing"]["ordinary_poll_gap_us"]["max_us"],
                       page_to_read_us=max(w["page_to_read_us"] for w in report["scheduled_images"]),
                       writer_wait_us=report["writer_wait"]["max_us"], shutdown_pops=report["shutdown_pops"])
-        self.assertIsNotNone(limits["writer_wait_us"])
+        measured = limits["writer_wait_us"] is not None
         version = int(report["schema"].split(".v")[-1])
-        self.register(1, limits, version)
+        # Without a wait, even the smallest possible limit must stay
+        # unmeasured. Preserve the original null in the expected maxima.
+        self.register(1, limits if measured else dict(limits, writer_wait_us=0), version)
         self.attempt(1, raw)
-        result = self.call("evaluate", *self.freeze())
-        self.assertEqual(result["verdict"], "within_limits")
+        result = self.call("evaluate", *self.freeze(), status=0 if measured else 2)
+        self.assertEqual(result["verdict"], "within_limits" if measured else "inconclusive")
+        self.assertEqual(result["complete"], measured)
+        waits = result["idle_load_metrics"]["writer_wait_us"]
+        self.assertEqual(waits["empty_slots"], [] if measured else [1])
+        self.assertEqual(waits["samples"] > 0, measured)
+        self.assertEqual(waits["over_limit"], 0)
         self.assertEqual(result["schema"], f"kn.idle_load_evaluation.v{version - 3}")
         entry = result["idle_load_results"][0]
         self.assertEqual(entry.get("page_volume_space"), report.get("page_volume_space"))
@@ -253,6 +260,14 @@ class Campaign(unittest.TestCase):
         self.assertEqual("metadata_application" in entry, version >= 11)
         if version >= 11:
             self.assertEqual(entry["metadata_application"], report["metadata_application"])
+        if version == 11:
+            reader = runpy.run_path(str(TOOL.with_name("analyze-writer-wait.py")))
+            replay = reader["inspect"](raw, "pressure")
+            self.assertFalse(replay["controlled"])
+            self.assertEqual({k: replay["maxima"][k] for k in limits}, limits)
+            self.assertEqual(replay["maxima"]["run_wait_us"], waits["total"])
+            with self.assertRaises(ValueError):
+                reader["inspect"](raw, "pressure-wait")
         self.assertEqual("first_budget_check" in entry, version >= 10)
         if version >= 10:
             self.assertEqual(entry["first_budget_check"], report["first_budget_check"])
@@ -278,8 +293,14 @@ class Campaign(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, help="private v4 through v11 pressure recording with at least one writer wait")
+    if not C["FILES"]["safe_outputs"](sys.argv[1:]):
+        sys.exit(1)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--input", type=Path, help="private ordinary v4 through v11 pressure recording")
+    parser.add_argument("--sha256", type=str.lower, help="saved SHA-256 of the ordinary recording")
     options, remaining = parser.parse_known_args()
-    INPUT = options.input
+    if options.input is not None:
+        INPUT = C["read_bytes"](options.input, C["MAX_BYTES"])
+    if options.sha256 is not None and (INPUT is None or C["sha"](INPUT) != options.sha256):
+        parser.error("expected --input matching the saved SHA-256")
     unittest.main(argv=[sys.argv[0], *remaining])

@@ -10483,6 +10483,37 @@ Equal boundary timestamps stay separate. All other
 times fall in `other`. These intervals locate publication relative to
 consumer activity. They cannot tell how long either thread had the CPU.
 
+### Writer wait control before the first poll
+
+[The pressure control](BENCHMARK_CORPUS.md#collect-a-writer-wait-control)
+changes the start of the analysis consumer in one mixed, driver-free
+test. The writer runs normally. The caller checks the active page wait
+marker before its first poll. After observing a marker it requests a
+10 ms sleep, verifies that the same marker is active and records a
+release tick. If no marker appears within the 30 s polling window or
+the marker changes, the test follows the worker stop and join path.
+The marker is a synchronized copy. Reading it does not remove events
+or send a space notification.
+
+The [reader](../tools/analyze-writer-wait.py) verifies the saved
+digest and the explicit workload. It checks the common v11 pressure
+fields in memory and retains the original receipt identity. The
+delayed consumer must observe a real wait that began with no prior
+removal, with positive measured time in the space wait. The start may
+precede the return of the launch call. The release must precede or
+coincide with the first poll and that poll must start by the first
+removal. The interval after observation includes scheduling delays.
+
+The reader [orders all pushes and pops](#verifying-diagnostic-queue-depth-and-writer-waits)
+and compares every wait with the page-level crossing intervals.
+The first removal can leave a depth of 384. Time through that removal,
+time from it to the last drop below 384, and time until resume
+partition the full wait. The duration inside the space wait can be
+shorter. An empty series has no individual maximum and a cumulative
+time of zero. The six [paired limits](#paired-pressure-accounting)
+are diagnostic references on a single file. A controlled wait never
+supplies a missing observation in a registered series.
+
 ### Paired pressure accounting
 
 The [paired series](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
