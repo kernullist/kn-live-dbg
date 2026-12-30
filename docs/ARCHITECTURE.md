@@ -4162,6 +4162,32 @@ starts a new cycle for each size. This check applies to stable rosters
 with no arrivals or failed allowed observations. It cannot recover the
 original PID order from an ordinal ledger.
 
+### Replaying owned replacement trials
+
+The [isolated turnover reader](COMMAND_REFERENCE.md#owned-replacement-trials)
+requires a short fixed control followed by an independent changing
+session with the same continuing children. The first batch contains
+only those children. Subsequent batches use freshly started groups
+whose exported ordinals alternate between two ranges. A new group
+has a separate residence even if its ordinal appeared two rounds ago.
+At the next batch start, close the previous group's observed or
+waiting intervals. Keep the final group through cutoff. Add the
+continuing count times the full window to the replacement width
+times the window from the second batch through cutoff. This must
+equal the reported candidate milliseconds.
+
+Check the continuing admission order across batch boundaries. Both
+sessions start with the same FIFO prefix. The measured capacity
+and reserved suffix determine how many continuing children a turn
+can admit. The selected children were API-visible and the continuing
+queue alone exceeds 128. A new arrival can therefore be served
+only in the reserved suffix in these trials. Count its first success
+apart from continuing revisits. A missed arrival remains a failure
+after departure. The exported cumulative PID reuse count can grow
+only by the number of replacements after the first new group.
+The reader cannot check individual PID or creation-time associations.
+Those checks took place in the [live fixture](VALIDATION.md#distinct-candidate-revisits-on-2026-12-29).
+
 ### Hidden-process boundary service
 
 The admission queue alone does not bound the wait for an after read.

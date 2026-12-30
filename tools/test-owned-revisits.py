@@ -78,7 +78,7 @@ def session(start, denied, *, gap=5010):
     return rows + [dict(kind="owned_job_stop", end=end, gaps=gaps, revisits=visits)]
 
 
-def wide(start, denied, size, rounds, *, reduced=False):
+def wide(start, denied, size, rounds, *, reduced=False, change=0, missed=None):
     # A new round begins 5,010 ms later. Slot j belongs to ordinal
     # j modulo the roster size. Derive each child's service rounds
     # directly from its slot numbers, independent of the replay reader.
@@ -88,22 +88,30 @@ def wide(start, denied, size, rounds, *, reduced=False):
     for i in range(rounds):
         at = start + 5010 * i
         slots = 109 if i == 1 and reduced else 128
-        keys = [(offsets[-1] + j) % size for j in range(slots)]
-        paired = offsets[-1] + slots
+        added = change if i else 0
+        reserved = 0 if i == missed else added
+        if i == missed:
+            slots = 64
+        keys = [(offsets[-1] + j) % size for j in range(slots - reserved)]
+        bank = size if i % 2 else size + change
+        keys.extend(range(bank, bank + reserved))
+        paired = offsets[-1] + slots - reserved
         first = 0 if denied else min(paired, size) - min(offsets[-1], size)
         offsets.append(paired)
-        lookups = size + slots * (2 if denied else 4)
+        lookups = size + added + slots * (2 if denied else 4)
         reads, policy = (0, 2 * slots) if denied else (20 * slots, 0)
         row = deepcopy(samples[0])
-        row.update(size=size, n=size, i=i, limit=slots, started=at, compare_start=at + 1, compare_end=at + 8,
+        row.update(size=size + change, change=change, n=size + added, i=i, limit=slots, started=at, compare_start=at + 1, compare_end=at + 8,
                    finished=at + 10, attempted=slots, pairs=slots, success=0 if denied else slots,
-                   revisit=0 if denied else slots - first, waiting=size if denied else max(0, size - paired),
-                   deferred=size - slots, rows=lookups + reads + policy, issues=lookups + reads, policy=policy,
+                   revisit=0 if denied else slots - reserved - first,
+                   waiting=size if denied else max(0, size - paired) + added - reserved,
+                   deferred=size + added - slots, rows=lookups + reads + policy, issues=lookups + reads, policy=policy,
                    unavailable=slots if denied else 0, reconciled=0 if denied else slots,
                    lookups=lookups, reads=reads, before=[[k, 8, at] for k in keys],
                    after=[[k, 10, at + 10] for k in keys],
                    times=[[k, at, at + 10, int(not denied)] for k in sorted(keys)])
-        row["arrivals"].update(batch=i + 1, entered=0 if i else None)
+        row["arrivals"].update(batch=i + 1, entered=change if i else None, reserved=reserved,
+                               attempted=reserved, paired=reserved, succeeded=reserved)
         rows.append(row)
 
     def ages(values):
@@ -131,6 +139,22 @@ def wide(start, denied, size, rounds, *, reduced=False):
     for key, values in (("first", first), ("revisit", repeats), ("tail_observed", tail), ("tail_waiting", pending)):
         gaps["initial"][key] = dict(count=len(values), total_ms=sum(values), max_ms=max(values, default=None))
     visits["initial"]["tail"] = dict(revisited=sum(len(c) > 1 for c in hits), repeat_successes=len(repeats))
+    if change:
+        total = change * (rounds - 1)
+        departed = total - change
+        skipped = change if missed is not None else 0
+        left_unseen = skipped if missed != rounds - 1 else 0
+        final_unseen = skipped - left_unseen
+        end.update(candidates=size + change, unattempted=left + final_unseen,
+                   waiting_for_first=ages(pending + [10] * final_unseen),
+                   last_successful=ages([0] * (len(tail) - sum(bool(v) for v in tail) + change - final_unseen)))
+        gaps["candidate_ms"] += (duration - 5010) * change
+        cohort = gaps["later"]
+        cohort.update(entered=total, unattempted=skipped)
+        for key, n, ms in (("first", total - skipped, 10), ("left_waiting", left_unseen, 5010),
+                           ("left_observed", departed - left_unseen, 5000), ("tail_waiting", final_unseen, 10),
+                           ("tail_observed", change - final_unseen, 0)):
+            cohort[key] = dict(count=n, total_ms=n * ms, max_ms=ms if n else None)
     return rows + [stop]
 
 
@@ -186,6 +210,85 @@ def isolated_controls(path):
     assert not run(changed, 3)[1]["fifo_matched"]
 
 
+def turnover_controls(path):
+    def fixture(size, change, prefix, rounds, missed=None):
+        stable = size - change
+        group = wide(5000, False, stable, prefix, reduced=True)
+        group += wide(60000, False, stable, rounds, reduced=True, change=change, missed=missed)
+        for row in group:
+            row.pop("epoch", None)
+        return group
+
+    def run(group, code, *options):
+        raw = encode(group)
+        path.write_bytes(raw)
+        args = [sys.executable, "-I", "-B", str(SCRIPT), "--isolated-turnover", str(path), "--sha256", digest(raw)]
+        result = subprocess.run(args + list(options), capture_output=True, timeout=30)
+        assert result.returncode == code and bool(result.stdout) == (code in (0, 3)), result.stderr
+        if result.stdout:
+            data = json.loads(result.stdout)
+            assert data["schema"] == "kn.isolated_owned_turnover.v1" and data["background"] is None
+            assert data["passed"] == (code == 0) and "control_passed" not in data
+            return data
+
+    for size, change, prefix, rounds in ((257, 64, 2, 7), (1025, 8, 8, 22)):
+        group = fixture(size, change, prefix, rounds)
+        result = run(group, 0)
+        trial = result["changing"]
+        assert result["fifo_matched"] and trial["first"] == trial["revisited"] == trial["continuing"] == size - change
+        assert trial["later_first"] == trial["later_entered"] == trial["later_reserved"] == (rounds - 1) * change
+        assert trial["later_first_max_ms"] == 10 and trial["later_max_gap_ms"] == 5000
+        assert trial["continuing_max_gap_ms"] == trial["max_gap_ms"]
+        assert not trial["later_missed"] and trial["first"] + trial["revisit"] + trial["later_first"] == trial["attempted"]
+        assert not result["control"]["initial_revisit_passed"]
+        for missed in (2, rounds - 1):
+            partial = run(fixture(size, change, prefix, rounds, missed), 3)["changing"]
+            assert partial["later_missed"] == change and not partial["gap_passed"]
+        run(group, 2, "--recording", str(path))
+        run(group[:-1], 1)
+        index = prefix + 2
+        for field, value in (("change", 0), ("n", 0), ("reused", 1), ("waiting", 1), ("revisit", 1)):
+            bad = deepcopy(group)
+            bad[index][field] = value
+            run(bad, 1)
+        for key in ("entered", "attempted", "succeeded", "paired", "reserved"):
+            bad = deepcopy(group)
+            bad[index]["arrivals"][key] -= 1
+            run(bad, 1)
+        for key, value in (("reserved", 0), ("single_cost", True)):
+            bad = deepcopy(group)
+            bad[index + 1]["arrivals"][key] = value
+            run(bad, 1)
+        bad = deepcopy(group)
+        bad[index]["arrivals"]["single_cost"] = True
+        run(bad, 1)
+        bad = deepcopy(group)
+        bad[index + 1]["reused"] = 1
+        run(bad, 1)
+        # Two histories can report different plausible reuse totals.
+        # Neither gets to count a new arrival as a revisit.
+        alternate = deepcopy(group)
+        alternate[-2]["reused"] = 1
+        revised = run(alternate, 0)["changing"]
+        assert revised.pop("reported_pid_reuses") == 1
+        assert revised == {k: v for k, v in trial.items() if k != "reported_pid_reuses"}
+        for key in ("first", "left_observed", "tail_observed"):
+            bad = deepcopy(group)
+            bad[-1]["gaps"]["later"][key]["total_ms"] += 1
+            run(bad, 1)
+        bad = deepcopy(group)
+        for key in ("before", "after", "times"):
+            bad[index][key][-1][0] += change
+        run(bad, 1)
+        bad = deepcopy(group)
+        bad[index]["before"].reverse()
+        run(bad, 1)
+        bad = deepcopy(group)
+        bad[0]["before"].reverse()
+        assert not run(bad, 3)["fifo_matched"]
+    print("Simulated turnover controls passed for 257 and 1025, including missed and reused slots")
+
+
 def boundary_controls():
     # Compare against sets of individual milliseconds. Include tied
     # boundaries, a repeated child and two scans crossing the same pair.
@@ -217,6 +320,7 @@ def controls(cases, schedule):
     with tempfile.TemporaryDirectory(prefix="owned-revisits-") as name:
         paths = {k: Path(name) / f"{k}.jsonl" for k in ("report", "selected", "recording", "snapshot")}
         isolated_controls(paths["report"])
+        turnover_controls(paths["report"])
 
         def save(bundle):
             meta, selected, log = bundle

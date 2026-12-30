@@ -324,6 +324,17 @@ failures, the recorded terminal refusal and later requests without
 a receipt. On a copy, change a local cancellation flag and recompute
 the digest. The CID reader must reject the contradictory result.
 
+Replay each [isolated replacement trial](COMMAND_REFERENCE.md#owned-replacement-trials).
+Check the short control independently. For the changing session,
+compare the first and last waiting intervals of each group with
+the actual batch starts and final cutoff. Verify that a repeated
+ordinal from an older group earns a new first success. Test a missed
+group at departure and at cutoff. Neither may pass. Change a reserved
+suffix, swap the ordinal range or decrease the cumulative PID reuse
+count on a rehashed copy. Require rejection. Keep these
+[results](VALIDATION.md#owned-replacement-replay-on-2026-12-30)
+separate from concurrent runs.
+
 **Closed sessions and controller tests**
 
 Reopen a closed test log with the [session reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session).

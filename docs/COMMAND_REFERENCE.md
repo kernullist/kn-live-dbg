@@ -10830,6 +10830,39 @@ They stay null until the last member qualifies. `deferred` sums
 per-round deferrals. `unattempted` counts distinct children still
 without an attempt at cutoff.
 
+<a id="owned-replacement-trials"></a>
+
+**Replay an isolated replacement trial**
+
+```powershell
+python -I -B tools/analyze-owned-revisits.py --isolated-turnover $trial --sha256 $trialHash
+```
+
+Supply the separately retained SHA-256 of one owned-job file up to
+1 MiB. It must contain one of these pairs of sessions, each with
+its own stop row.
+
+| Continuing children | Fixed control rounds | Replacement group | Changing rounds | Lines |
+| ---: | ---: | ---: | ---: | ---: |
+| 193 | 2 | 64 | 7 | 11 |
+| 1,017 | 8 | 8 | 22 | 32 |
+
+`control` reports the short run, including any unserved children.
+`changing.first`, `revisit` and `revisited` apply to continuing children.
+`later_entered`, `later_first` and `later_missed` count replacement
+residences. `later_first_max_ms` measures the longest wait to first
+success. `later_max_gap_ms` also includes departure and cutoff waits.
+`reported_pid_reuses` retains the producer's count. See the
+[independent checks](ARCHITECTURE.md#replaying-owned-replacement-trials).
+
+Exit 0 requires consistent evidence for both sessions, matching FIFO
+order, a repeat success for every continuing child in the changing run,
+all arrivals observed and gaps within 60,000 ms. The short control
+does not have to finish a rotation. Exit 3 preserves unmet criteria.
+Exit 1 covers contradictory evidence or a digest mismatch. Exit 2
+covers invalid arguments. `background` is null. This mode makes no
+claim about five-second pacing or ordinary KMON candidates.
+
 <a id="cid-coverage-across-scans"></a>
 
 **Check CID coverage for all process operations**

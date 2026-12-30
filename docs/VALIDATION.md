@@ -40350,3 +40350,58 @@ bytes were unreadable and no whole comparison completed. Publication
 accounting matched with exit 3. The recording included 19 scans and
 18 complete CID batches. All 18 ordinary initial candidates still
 waited for a first success at 236,563 ms. This trial leaves Gate 0 open.
+
+## Owned replacement replay on 2026-12-30
+
+**Existing device recordings.** Applied the
+[isolated replacement reader](COMMAND_REFERENCE.md#owned-replacement-trials)
+to two [selected-job files from 2026-12-29](#distinct-candidate-revisits-on-2026-12-29).
+These are the files containing a short control, a changing roster
+and both revisit records. The earlier six process candidate runs
+are a separate sample. Verified file digests and prior service
+cleanup. No driver was started for this replay.
+
+| Changing roster | Continuing | Rounds | Pairs | First by round | Revisited by round | Continuing repeats | Later first / entered | Reserved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 257 | 193 | 7 | 896 | 3 | 6 | 319 | 384 / 384 | 384 |
+| 1,025 | 1,017 | 22 | 2,809 | 9 | 17 | 1,624 | 168 / 168 | 168 |
+
+| Roster | Continuing max gap ms | Later max gap ms | Later first max ms | Reported PID reuses | Lookups | Scalar reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 257 | 2,890 | 734 | 32 | 0 | 5,319 | 17,920 |
+| 1,025 | 2,313 | 235 | 63 | 13 | 33,778 | 56,180 |
+
+Each continuing child had two or three successes. The first batch
+contained only continuing children. Each later group of 64 or eight
+arrivals received a first success. Closing one group and beginning
+another never advanced the continuing FIFO. Reconstructed candidate
+time was 1,039,291 and 5,299,044 ms respectively. The reported
+deferrals summed to 839 and 19,733. Both changing trials passed
+with their corresponding control prefixes. The two-round control
+reached all 193 and revisited 63. The eight-round control reached
+998 of 1,017 and revisited none, leaving 19 unattempted. Neither
+short control met the distinct revisit condition. Neither file
+establishes concurrent performance or ordinary KMON progress.
+
+**Adversarial review.** A reservation changed to zero could otherwise
+leave successful arrivals with no way past the continuing queue.
+The reader checks the actual reserved suffix, the minimum continuing
+slots and the previous batch's capacity to support a reservation.
+A short control can end before a full cycle. Its observed admission
+prefix must still agree with the changing session. Changing a
+plausible cumulative PID reuse total preserves the same timed visits.
+The exported ordinal data can bound that counter but cannot establish
+individual PID reuse. Separate in-memory copies with 348 contradictory
+edits and recomputed digests were rejected. Both originals remained
+unchanged.
+
+**Simulation and regression.** The default process suite tested both
+replacement sizes with reduced capacity, missed groups at departure
+and at cutoff, repeated ordinals, incorrect suffixes and a changed
+control order. Fixed-roster checks retained their original key bounds.
+The suite passed 455 policy and 1,552 scheduler checks, 1,253 simulated
+batches across 27 sessions and 1,001 overlap cases. All 186 public
+content tests passed. Rereading the two isolated fixed trials and
+the 24, 257 and 1,025 concurrent fixed trials retained the previous
+outcomes. The three concurrent selected controls passed and the
+ordinary background requirements still failed.

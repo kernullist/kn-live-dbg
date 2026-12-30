@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P01/P16 · 교체 집합 단독 기록 독립 검사
+
+`fe8ed05b`에서 이어갔다. [검증 결과](docs/VALIDATION.md#owned-replacement-replay-on-2026-12-30), [실행 방법](docs/COMMAND_REFERENCE.md#owned-replacement-trials)과 [분모](docs/ARCHITECTURE.md#replaying-owned-replacement-trials)를 참조한다.
+
+- **기존 실제 장치 기록** 2개에 `--isolated-turnover`를 적용했다. 257명 중 계속 참여한 193명이 6회차까지, 1,025명 중 1,017명이 17회차까지 모두 재방문됐다. 회차마다 교체된 384·168명은 모두 첫 성공을 얻었다. 8회차로 끝난 별도 대조 시험에서 19명이 미시도였다. 새 장치 세션은 열지 않았다.
+- **모의·회귀**는 교체 집합의 예약·이탈·종료 시점과 대조 순서를 검사했다. 실제 원본의 메모리 복사본에서 모순 348건을 거부했다. PID 재사용 개별 근거는 익명 기록으로 복원할 수 없다. 기존 고정 집합 5건을 다시 대조했고 기본 프로세스 검증과 공개 내용 시험 186건이 통과했다.
+
+### 재개 순서
+
+1. 메모리와 서비스·추적 상태를 점검한 뒤, 자체 대기 자식의 257·1,025 교체 집합과 일반 KMON을 함께 실행한다. 기존 작업·메모리·시간 제한을 유지하고 계속 참여한 자식과 신규 자식의 관측·스캔 겹침, 일반 후보 결과, 중단과 정리를 구분한다.
+2. 일반 후보 첫 성공·재방문 지연과 CID 중단, 이미지 참조 보존과 대형 순회 예산, 실제 연결 교체, 100 MiB 자연 교체·슬롯 재사용 및 ASan 초기화 실패를 확인한다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 운영·독립 평가를 이어간다. Gate 0은 진행 중이다.
+
+
 ## 2026-12-30 · Gate 0 P16 / P03·P06 · 이미지 조각 크기 제한
 
 `ad5c3bf4`에서 이어갔다. [검증 기록](docs/VALIDATION.md#recorded-image-range-limit-on-2026-12-30)과 [원본 재생 계약](docs/ARCHITECTURE.md#original-kmon-slice-replay)을 참조한다.
