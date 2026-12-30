@@ -291,6 +291,19 @@ identity mismatch.
 4. Check every child exit, zero job membership and removal of the
    test-only service. Record missing host-wide inventories separately.
 
+For the [concurrent control](COMMAND_REFERENCE.md#replay-owned-visits),
+start the ordinary worker on the same connection with an inactive watch
+name and no per-process logging. Wait for its first scan. Use the same
+24 waiting children for two denied and ten allowed rounds. Start a
+fresh scheduler on the policy change. Space calls by five seconds from
+the preceding finish. Keep job admissions separate from ordinary
+selection. Stop the worker and compare its unrotated log with the
+complete ring export before recording the four file identities.
+Retain the original report hash independently. Verify job exit,
+driver removal and trace cleanup even when replay returns 3. The
+[default checks](../tools/test-owned-revisits.py) exercise simulated
+records only.
+
 **Closed sessions and controller tests**
 
 Reopen a closed test log with the [session reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session).

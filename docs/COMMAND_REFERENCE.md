@@ -10761,6 +10761,40 @@ or reversed sequence, or a row after the end returns 1 without a
 report. An invalid digest argument returns 2. Without this option the
 existing modes keep their prior file requirements.
 
+<a id="replay-owned-visits"></a>
+
+**Replay a fixed job alongside background scans**
+
+Use the [owned process lab](MANUAL_TEST_CHECKLIST.md#owned-process-candidate-lab)
+with one closed background file. Preserve the SHA-256 of the original
+single-line report separately at close. Supply all four private files
+explicitly. The [reader](../tools/analyze-owned-revisits.py) opens no
+device and never resolves paths from the report.
+
+```powershell
+python -I -B tools/analyze-owned-revisits.py --report $report --sha256 $reportHash `
+  --selected $ordinalLog --recording $backgroundFile --snapshot $ringExport
+```
+
+The report is limited to 16 KiB, the job ledger to 1 MiB and each
+background copy to 100 MiB. Use four distinct files. The report binds
+both identical background copies and the ordinal ledger by digest.
+This profile expects 24 waiting children, two denied rounds and ten
+allowed rounds, a 5,000 ms period and a 60,000 ms gap limit. Read
+`denied.expected` as a check that denied requests produced no visits.
+`control_passed` also requires the allowed visits, at least 5,000 ms
+from finish to the next start and a positive measured overlap with
+background execution. `background.passed` independently requires a
+matched complete recording and schedule, successful initial revisits
+and coverage within the limit. The output includes analysis overruns
+for context. The elapsed overlap cannot establish simultaneous I/O.
+
+Exit 0 requires both workloads to meet these checks. Exit 3 prints the
+separate results when a criterion fails. Exit 1 withholds output for a
+changed digest, incompatible profile or inconsistent evidence. Exit 2
+indicates invalid arguments. Keep the [lab result](VALIDATION.md#owned-visits-during-background-scans-on-2026-12-30)
+separate from the ordinary KMON and deployment evaluations.
+
 <a id="default-recording-rotation"></a>
 
 **Check the 100 MiB boundary**

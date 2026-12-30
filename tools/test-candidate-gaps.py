@@ -1038,21 +1038,18 @@ def callback_controls(check, schedule, histogram, expected, begin):
     del schedule["callback_next_section"]
 
 
-def schedule_controls(run, case, end, skipped):
-    # Independent model with a nonzero queue delay and a variable interval
-    # between the last budget sample and the discovery callback's return.
+def simulated_schedule(case, end, period, *, jitter):
     rows = native_rows(case, end)
     scans = rows[:-3]
-    period = 4000
     wait, service, cycle, attempts, between, overhead = [], [], [], [], [], []
     last = None
     for i, row in enumerate(scans):
         fields = row["evidence"]
         budget = json.loads(fields["process_budget_json"])
         start = int(budget["started_ms"])
-        prep = i % 8
+        prep = i % 8 if jitter else 0
         dispatch = start - prep
-        delay = (i * 73) % 391
+        delay = (i * 73) % 391 if jitter else 0
         due = dispatch - delay
         if last:
             returned = due - period
@@ -1070,7 +1067,7 @@ def schedule_controls(run, case, end, skipped):
     cycle.append(last[1] - last[0])
     gaps = [t - prev for prev, t in zip(attempts, attempts[1:])]
     cutoff = case["gaps"]["cutoff_ms"]
-    assert min(overhead) > 0 and last[1] <= cutoff and len(scans) == 99
+    assert min(overhead) >= int(jitter) and last[1] <= cutoff
 
     def histogram(values):
         values = sorted(values)
@@ -1104,6 +1101,17 @@ def schedule_controls(run, case, end, skipped):
                     max_queue_ms=max(wait), max_dispatch_gap_ms=max(gaps), max_between_scans_ms=max(between),
                     max_end_to_return_ms=max(overhead), last_end_to_cutoff_ms=cutoff - last[1],
                     overdue_at_cutoff_ms=max(0, cutoff - last[1] - period))
+    return rows, schedule, expected, histogram, attempts, wait, last
+
+
+def schedule_controls(run, case, end, skipped):
+    # Independent model with a nonzero queue delay and a variable interval
+    # between the last budget sample and the discovery callback's return.
+    period = 4000
+    rows, schedule, expected, histogram, attempts, wait, last = simulated_schedule(case, end, period, jitter=True)
+    group, phase = schedule["groups"][0], schedule["phases"][0]
+    scans, cutoff, n = rows[:-3], case["gaps"]["cutoff_ms"], phase["attempts"]
+    assert len(scans) == 99
     fields = rows[-3]["evidence"]
 
     def encode():
@@ -1710,6 +1718,8 @@ def main():
     check_batches(series + healthy + returning + payload["examples"] + payload["distribution"])
     check_residence_times()
     corruptions(series[-1])
+    owned = runpy.run_path(str(SCRIPT.with_name("test-owned-revisits.py")))
+    owned["controls"](series[:2], simulated_schedule)
     cli(series[4], series[6], series[7], payload["examples"], payload["distribution"])
     print("candidate residence and closed-log controls passed")
 

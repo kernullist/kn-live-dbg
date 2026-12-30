@@ -39751,3 +39751,71 @@ The [registered comparisons](#queue-depth-and-writer-waits-on-2026-12-21)
 retain their missing individual wait measurements and original
 verdicts. A natural positive wait in the ordinary workload, actual
 device pressure and production bounds remain open.
+
+## Owned visits during background scans on 2026-12-30
+
+**Actual device with a selected control.** From 09:28:25 to 09:30:02
+UTC, the local x64 Release lab used the unchanged test-signed WDM
+driver, verified kernel layouts and a single read-only device owner.
+The [owned process fixture](MANUAL_TEST_CHECKLIST.md#owned-process-candidate-lab)
+ran beside the ordinary worker with an inactive watch. It verified the
+24 waiting children by job, handle, birth time and both API inventories.
+It used the production qualification scheduler with a separate, explicit
+roster and fresh scheduler state for each policy. No watch or hint
+forced a member into the ordinary candidate set. Private evidence and
+the local fixture stayed outside version control.
+
+| Fixed children | Denied | Allowed |
+| --- | ---: | ---: |
+| Rounds | 2 | 10 |
+| Completed pairs | 48 | 240 |
+| PID lookups | 144 | 1,200 |
+| Transported scalar reads | 0 | 4,800 |
+| Refused scalar requests | 96 | 0 |
+| First successes | 0 | 24 |
+| Revisited members | 0 | 24 |
+| Repeat successes | 0 | 216 |
+| Waiting at cutoff | 24 | 0 |
+| Longest interval in ms | 5,031 | 5,047 |
+
+All 48 denied pairs had unavailable identities. They failed both
+coverage checks as expected. The allowed history spanned 45,281 ms.
+Consecutive calls were separated by at least 5,000 ms from finish
+to next start. Four ordinary scan windows overlapped allowed
+qualification for 62 ms in total. Denied overlap measured zero.
+These are wall-clock intersections at tick resolution.
+
+**Ordinary background results.** All seven scheduled scans returned
+batches. The maximum queue delay was 4,453 ms. No CID inventory was
+marked incomplete. All 121 completed outcomes had both an exit time
+and zero threads. None established an active visit. All 18 retained
+initial candidates awaited a first success. The longest interval was
+78,984 ms. The worker also reported 19 analysis budget overruns.
+[Replay](COMMAND_REFERENCE.md#replay-owned-visits) matched the recording
+and schedule but returned **3** for the combined check. Background
+revisits, the 60,000 ms bound and wider host coverage remain open.
+
+The EFS log and ring export matched byte for byte across 1,464 events
+and 5,065,148 bytes. The ordinal file held 14 rows and 29,563 bytes.
+The reader checked the report against a separately retained digest
+and refused an incorrect digest with exit 1 and empty standard output.
+The job peaked at 41,392 KiB. All children exited and job membership
+returned to zero. The supervisor stopped and removed the temporary
+service. The precheck and postcheck found no matching CLR session.
+A separate follow-up initially gave an ambiguous trace result. Repeated
+queries returned success with no matching session, registration or lab
+process. No driver or operating system setting changed.
+
+**Simulated checks.** [The new controls](../tools/test-owned-revisits.py)
+covered the deadline at 4,999 and 5,000 ms, the 60,000 ms limit and
+both neighboring milliseconds, a short spacing, a shared endpoint,
+a missing overlap and incomplete ordinary revisits. Replay rejected
+30 rehashed mutations, a mismatched collector, repeated JSON keys,
+an aliased file and changes to each file. Review corrected an impossible
+call order in the fixture and added initial batch limit and on-time
+checks. Windows PowerShell declined to start the script under its
+execution policy. The existing PowerShell 7 environment ran
+`tools/validate-hidden-process.ps1` without a policy change. Release
+passed 455 policy and 1,552 scheduler checks, 1,253 batches in 27
+simulated sessions, 1,792 three-batch histories and the independent
+readers. All 186 public-content tests passed.

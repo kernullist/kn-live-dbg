@@ -1224,7 +1224,7 @@ def recording_rows(parts, digest, rotations, boundaries=None):
 
 
 def read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period=None,
-               require_default_rotation=False):
+               require_default_rotation=False, *, observe_row=None):
     require(1 <= len(parts) <= ROTATION_COUNT)
     require(not require_default_rotation or len(parts) > 1)
     maximum = ROTATION_BYTES if len(parts) > 1 else 256 << 20
@@ -1248,6 +1248,8 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
         if batches and row["kind"] == "coverage.process_reads":
             require(receipt is None)
             batches.add(row)
+        if observe_row is not None:
+            observe_row(row)
         if row["kind"] != "coverage.process_session_end":
             continue
         fields = row["evidence"]

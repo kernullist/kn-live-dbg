@@ -3975,6 +3975,31 @@ Neither path carries an old boundary sample forward. The
 [owned-job controls](VALIDATION.md#owned-process-candidates-on-2026-12-29)
 separate these cases from an exit inside the comparison.
 
+### Owned visits during background scans
+
+A [fixed-job recording](COMMAND_REFERENCE.md#replay-owned-visits) has
+two independent scheduler histories for the same waiting children.
+The denied pass starts with an empty history. Its failed scalar calls
+leave every member waiting. The allowed pass starts again from the
+first admission. For each job ordinal, match both call lists to one
+pair of scheduler ticks. Before and after orders can differ. A call's
+local end can precede its scheduler timestamp. Use the latter for first
+success, repeat intervals and the age at cutoff. Rebuild the final
+queue bins, including successful members missed by the last batch.
+
+The ordinary background selector continues to use all its normal
+inputs. A matching creation hint does not make a child visible to
+both the kernel and an API eligible by itself. Use the collector,
+connection and common clock to relate the two workloads. Intersect
+the selected qualification windows with the background scan execution
+windows. Touching endpoints contribute zero. A positive duration shows
+overlapping intervals. Serial device calls within them remain possible.
+
+Keep the independent first and repeat counts with each workload.
+[The device run](VALIDATION.md#owned-visits-during-background-scans-on-2026-12-30)
+illustrates how every selected child can be revisited while the ordinary
+initial set is still entirely unobserved.
+
 ### Hidden-process boundary service
 
 The admission queue alone does not bound the wait for an after read.
