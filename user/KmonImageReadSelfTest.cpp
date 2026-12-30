@@ -715,14 +715,14 @@ bool KmonImageReadIntegrationSelfTest()
         auto& pressure = *pressureOwner;
         pressure.Options.LogDirectory = (root / L"pressure").wstring();
         for (unsigned i = 0; i < 9; ++i) { pressure.QueueImageReadSet(set, identity, L"synthetic", Base, &retained.Reference); }
-        check(pressure.ImageReadsQueued.load() == 2 && pressure.ImageReadsDropped.load() == 7 &&
+        check(pressure.ImageReadsQueued.load() == 2 && pressure.ImageReadDrops.Snapshot().Total() == 7 &&
             pressure.CapturedImageReadSets.Size() == 2, "queue-pressure-counts-rejected-original-set");
         check(!pressure.ImageRetention.RoutineSlotAvailable(), "routine-slots-held-before-rejected-scan");
         const auto pressured = KmonImageTestAccess::Scan(pressure, reference.wstring(), Base, identity, {}, 16, &routing);
         check(pressured == CodeOwnership::OwnedVerified && pressure.ImageReadsQueued.load() == 2,
             "verified-comparison-can-lose-recording-under-pressure");
         check(pressure.ImageSweepsStarted.load() == 1 && pressure.ImageSweepTerminalsObserved.load() == 1 &&
-            pressure.ImageReadsDropped.load() == 8, "entirely-dropped-sweep-remains-in-session-denominators");
+            pressure.ImageReadDrops.Snapshot().Total() == 8, "entirely-dropped-sweep-remains-in-session-denominators");
         pressure.RequestWriterStop(); pressure.CaptureWriterLoop();
         check(pressure.ImageRetention.RoutineSlotAvailable(), "routine-capacity-released-by-writer");
         check(pressure.ImageReadsWritten.load() == 2 && pressure.ImageReadsFailed.load() == 0 &&
@@ -736,6 +736,21 @@ bool KmonImageReadIntegrationSelfTest()
             Raw(pressureLedger, L"sweeps_started") == L"1" && Raw(pressureLedger, L"sweep_terminals_observed") == L"1" &&
             Raw(pressureLedger, L"sweep_manifests_written") == L"0" && Raw(pressureLedger, L"dropped") == L"8",
             "final-ledger-exposes-sweep-with-no-retained-slices");
+        const auto pressureDrops = Raw(pressureLedger, L"drop_stages");
+        check(Text(pressureDrops, L"retention_denied") == L"8" &&
+            pressureDrops == Raw(Raw(pressure.HuntCasesJson({}), L"image_read_store"), L"drop_stages"),
+            "ticket-denials-agree-across-final-ledger-and-hunt");
+        pressure.DrainPipelineEvents(true);
+        bool matchingDrops = false;
+        for (const auto& row : pressure.Ring)
+        {
+            if (row->Kind == L"coverage.pipeline")
+            {
+                matchingDrops = row->Evidence.at(L"image_read_drop_stages_json") == pressureDrops &&
+                    row->Evidence.at(L"image_read_sets_dropped") == L"8";
+            }
+        }
+        check(matchingDrops, "ticket-denials-agree-with-final-pipeline");
         {
             const auto priorityOwner = std::make_unique<KernelMonitor>();
             auto& priority = *priorityOwner;
@@ -754,7 +769,7 @@ bool KmonImageReadIntegrationSelfTest()
             }
             secondary.Bytes[0x1050] ^= 1;
             check(KmonImageTestAccess::Scan(priority, reference.wstring(), Base, identity, {}, 16, &routing) == CodeOwnership::OwnedModified &&
-                priority.ImageReadsQueued.load() == 5 && priority.ImageReadsDropped.load() == 0,
+                priority.ImageReadsQueued.load() == 5 && priority.ImageReadDrops.Snapshot().Total() == 0,
                 "routine-and-gap-queue-pressure-cannot-consume-first-difference-reserve");
             priority.RequestWriterStop(); priority.CaptureWriterLoop();
             std::wstring finalLedger;
@@ -815,7 +830,7 @@ bool KmonImageReadIntegrationSelfTest()
             auto& busy = *busyOwner;
             const auto occupied = busy.ImageRetention.Acquire({}, 64ull * 1024 * 1024);
             check(busy.QueueImageReadSet(set, identity, L"synthetic", Base, &retained.Reference) == 0 &&
-                busy.ImageReadsDropped.load() == 1 && busy.CapturedImageReadSets.Size() == 0 &&
+                busy.ImageReadDrops.Snapshot().Total() == 1 && busy.CapturedImageReadSets.Size() == 0 &&
                 busy.ImageRetention.ReferenceHeld() == 64ull * 1024 * 1024, "reference-memory-pressure-is-counted-in-its-own-class");
         }
         for (unsigned mode = 0; mode < 3; ++mode)
@@ -885,10 +900,50 @@ bool KmonImageReadIntegrationSelfTest()
             }
             if (mode == 2) { check(ContentHash::File(collision.wstring()) == ContentHash::Bytes({0x51}), "existing-output-preserved"); }
         }
-        const auto oversizedOwner = std::make_unique<KernelMonitor>();
-        auto& oversized = *oversizedOwner;
-        check(oversized.QueueImageReadSet(set, identity, std::wstring(EvidenceBundleMaxJsonBytes, L'x'), Base) == 0 &&
-            oversized.ImageReadsDropped.load() == 1 && oversized.CapturedImageReadSets.Size() == 0, "oversize-archive-rejected-before-queue");
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& blocked = *owner;
+            check(blocked.QueueImageReadSet(set, identity, std::wstring(EvidenceBundleMaxJsonBytes, L'x'), Base) == 0 &&
+                blocked.ImageReadDrops.Snapshot().Total() == 1 && blocked.CapturedImageReadSets.Size() == 0,
+                "oversize-archive-rejected-before-queue");
+            ExecutableSliceTrace trace;
+            trace.RejectionReason.assign(EvidenceBundleMaxJsonBytes, L'x');
+            check(!blocked.QueueImageReadSet(set, identity, L"synthetic", Base, &retained.Reference, L"", &trace),
+                "oversize-slice-inputs-rejected-before-archive");
+            auto large = set;
+            large.Attempts.Reads.resize(1);
+            auto& spans = large.Attempts.Reads.front().Result.Spans;
+            spans.resize(1);
+            spans.front().Bytes.resize((EvidenceBundleMaxJsonBytes - 1400) / 2 + 1);
+            check(!blocked.QueueImageReadSet(large, identity, L"synthetic", Base, &retained.Reference),
+                "estimate-above-limit-releases-ticket");
+            spans.front().Bytes.resize(EvidenceBundleMaxJsonBytes / 2);
+            check(!blocked.QueueImageReadSet(large, identity, L"synthetic", Base, &retained.Reference),
+                "estimate-maximum-tracks-largest-drop");
+
+            // Force a full queue independently of this monitor's ticket pool.
+            ImageRetentionPolicy other;
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                KernelMonitor::CapturedImageReads item;
+                item.Retention = other.Acquire({}, 0);
+                check(blocked.CapturedImageReadSets.Push(std::move(item)), "independent-queue-control");
+            }
+            check(!blocked.QueueImageReadSet(set, identity, L"synthetic", Base, &retained.Reference),
+                "queue-rejection-after-ticket");
+            blocked.CapturedImageReadSets.Reset();
+            const auto drops = blocked.ImageReadDrops.Snapshot();
+            const auto stages = drops.Json();
+            check(drops.Total() == 5 && Text(stages, L"payload_limit") == L"1" &&
+                Text(stages, L"slice_inputs_unavailable") == L"1" && Text(stages, L"queue_rejected") == L"1" &&
+                Text(stages, L"estimate_limit") == L"2" && Text(stages, L"retention_denied") == L"0" &&
+                drops.MaxRejectedEstimate == EvidenceBundleMaxJsonBytes + 1400 && drops.MaxRejectedPayload > EvidenceBundleMaxJsonBytes &&
+                !blocked.ImageRetention.ReferenceHeld() && !blocked.ImageReadsQueued.load(),
+                "one-reason-per-drop-and-no-leaked-ticket-or-queued-read");
+            blocked.ResetPipeline();
+            check(blocked.ImageReadDrops.Snapshot().Json() == ImageReadDropReport{}.Json(),
+                "session-reset-clears-drop-stages-and-maxima");
+        }
         {
             const auto restartingOwner = std::make_unique<KernelMonitor>();
             auto& restarting = *restartingOwner;
@@ -2017,7 +2072,7 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             KernelMonitor::CapturedImageReads image;
             require(!pending && selected >= run.NextImageSweepMs && after >= begin + 200 &&
                 run.CapturedImageReadSets.Pop(&image) && image.Io.Queued && image.Io.Reads.First && image.Io.Reads.Last &&
-                !image.Io.Reads.Invalid && !run.ImageReadsDropped.load(), "complete-read-and-original-deadline");
+                !image.Io.Reads.Invalid && !run.ImageReadDrops.Snapshot().Total(), "complete-read-and-original-deadline");
             const auto lease = run.ImageContents->LastDeliveryForTest();
             require(lease.Id == work->LastContentPreparationId && lease.Episode == work->RetentionEpisode &&
                 lease.ReadyUs <= start && start <= lease.TakenUs && lease.TakenUs <= *image.Io.Reads.First,
@@ -5052,7 +5107,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     if (result != CodeOwnership::OwnedVerified || run.ImageReadsQueued.load() != wave + 1)
                     {
                         std::fprintf(stderr, "[preparation.load] wave=%zu verified=%d queued=%llu dropped=%llu\n",
-                            wave, result == CodeOwnership::OwnedVerified, run.ImageReadsQueued.load(), run.ImageReadsDropped.load());
+                            wave, result == CodeOwnership::OwnedVerified, run.ImageReadsQueued.load(), run.ImageReadDrops.Snapshot().Total());
                         require(result == CodeOwnership::OwnedVerified, "prepared-image-verification");
                         throw std::runtime_error("prepared-image-recording");
                     }

@@ -86,6 +86,7 @@ std::wstring KernelMonitor::HuntCasesJson(const AnalystCaseFilter& filter, std::
     std::lock_guard<std::mutex> lock(HuntMutex);
     const uint64_t now = GetTickCount64();
     auto result = HuntIndex.Query(now, filter, options);
+    const auto readDrops = ImageReadDrops.Snapshot();
     auto json = KmonHuntQueryJson(result, filter, HuntIndex.Evicted, HuntIndex.Rejected);
     json.pop_back();
     json += L",\"receipt_history\":{\"retained\":" + std::to_wstring(HuntIndex.History().size()) +
@@ -99,7 +100,8 @@ std::wstring KernelMonitor::HuntCasesJson(const AnalystCaseFilter& filter, std::
         L",\"bytes\":" + std::to_wstring(EvidenceBytes.load()) + L",\"ledger_failed\":" + std::to_wstring(EvidenceLedgerFailed.load()) + L"}," +
         L"\"image_read_store\":{\"collection_id\":" + mcpjson::Quote(std::to_wstring(EvidenceCollectionEpoch.load())) +
         L",\"queued\":" + std::to_wstring(ImageReadsQueued.load()) + L",\"written\":" + std::to_wstring(ImageReadsWritten.load()) +
-        L",\"failed\":" + std::to_wstring(ImageReadsFailed.load()) + L",\"dropped\":" + std::to_wstring(ImageReadsDropped.load()) +
+        L",\"failed\":" + std::to_wstring(ImageReadsFailed.load()) + L",\"dropped\":" + std::to_wstring(readDrops.Total()) +
+        L",\"drop_stages\":" + readDrops.Json() +
         L",\"pending\":" + std::to_wstring(CapturedImageReadSets.Size()) + L",\"bytes\":" + std::to_wstring(ImageReadsBytes.load()) +
         L",\"ledger_failed\":" + std::to_wstring(ImageReadsLedgerFailed.load()) +
         L",\"reference_blobs_created\":" + std::to_wstring(ImageReferenceBlobsCreated.load()) +

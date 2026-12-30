@@ -40219,3 +40219,65 @@ missing prefix, unqueued terminal, missing input and failed journal
 fixtures, rejecting 70 rehashed changes. The existing 1,253 batches
 in 27 simulated sessions, 1,001 overlap-window combinations and
 186 public-content tests passed.
+
+## Image read drop stages on 2026-12-30
+
+**New device recording.** Ran the existing read-only background
+fixture on Windows x64 build 28000 with the rebuilt Release objects
+and no selected child workload. The driver matched the pinned WDK
+test signer under TESTSIGNING with VBS running. The signature query
+returned `UnknownError`. This leaves production trust unverified.
+The owner session ran for 270,219 ms and stopped in 4,469 ms.
+The EFS event file and ring export matched in SHA-256, length and
+sequence across 2,532 rows and 12,227,920 bytes with no rotation
+or lost event. Service stop, deletion and a separate check of driver,
+registration, test processes and CLR sessions passed. A later trace
+query returned a WMI GUID error once. A fresh query succeeded and
+found no matching session.
+
+The final pipeline and ledger had identical [drop stages](ARCHITECTURE.md#image-read-drop-stages)
+and retention counts. All 41 attempts acquired observation-gap tickets.
+Four exceeded the 2,097,152-byte estimate limit. The largest rejected
+estimate was 9,620,992 bytes. The remaining 37 read archives were
+published and committed. No ticket refusal, encoded payload rejection
+or queue rejection was recorded. The largest saved archive had 199
+ranges, an estimate of 1,918,616 bytes and an actual size of 2,029,697.
+The gap class charged 10,787,219 read bytes and 3,520,602 recipe bytes.
+
+The 4,830-range sweep ended at close with ordinals 2 through 8.
+The first retained slice began at range 834. One lost ordinal is
+visible and three of the four drops remain unlocated. The publication
+requirement returned 3 with `matched=false`, even with every drop
+stage accounted for. Seven raw archives had `retention_unavailable`
+and a generic reference failure. Its specific cause remains unknown.
+The [older four incomplete prefixes](#image-publication-diagnostics-on-2026-12-30)
+each retained only the last five ranges starting at 4,825. Those
+four logs lack drop stages, so the new diagnosis applies only to
+this session.
+
+**Separate offline checks.** Verified the closed journal's 59 segments,
+101 paths and all 91 image member sizes and hashes. The files included
+11 reference blobs, 37 read archives, 30 recipes and 13 manifests.
+All 30 slices and 12 sweeps reproduced their original claims and passed
+the independent policy check. Two of the 12 had unknown tails. The
+other manifest lacked the required inputs. No whole comparison completed.
+All 6,279,168 requested recipe bytes were unreadable. File inventories
+and hashes were unchanged after replay. All 18 original process
+candidates remained without a first success at 264,703 ms. The 20
+scan attempts included 18 complete CID batches. Gate 0 remains open.
+
+**Review and controls.** A known reason for a dropped attempt did
+not locate its ordinal. Added `unlocated_drops`, checked it against
+the new session and repeated all eight legacy readings with
+`drop_stages=null`. The independent reader rejected 28 rehashed
+modifications of the new recording in memory. A separate control
+removed the entire optional field and correctly lost the diagnosis.
+The Release build retained existing C4457 and C4244 warnings.
+`--self-test all` passed, including 137 image read checks. The
+synthetic controls exercised independent ticket and queue saturation,
+oversize estimates, oversize inputs and encoded payloads, session
+reset and agreement between the final ledger, pipeline and hunt view.
+The fault cases for exceptions and archive hashing ran as reader
+controls only. The record-event check covered 27,074 controls and
+27,185 replay checks. The process tests rejected 93 rehashed image
+variants. All 186 public-content tests passed.

@@ -12,6 +12,7 @@
 #include "EvidenceStore.h"
 #include "EvidencePrivacy.h"
 #include "ImageRetentionPolicy.h"
+#include "ImageReadDrops.h"
 #include "IrpRetentionPolicy.h"
 #include "ObservationReadRouting.h"
 #include "ExecutableRegionCatalog.h"
@@ -897,7 +898,8 @@ private:
     std::atomic<uint64_t> ImageSweepsStarted{0}, ImageSweepTerminalsObserved{0}, ImageSweepMetadataFailures{0};
     ImageRetentionQueue<CapturedImageReads> CapturedImageReadSets;
     ImageRetentionPolicy ImageRetention;
-    std::atomic<uint64_t> ImageReadsQueued{0}, ImageReadsWritten{0}, ImageReadsFailed{0}, ImageReadsDropped{0};
+    ImageReadDropCounters ImageReadDrops;
+    std::atomic<uint64_t> ImageReadsQueued{0}, ImageReadsWritten{0}, ImageReadsFailed{0};
     std::atomic<uint64_t> ImageReadsBytes{0}, ImageReadsLedgerFailed{0};
     std::atomic<uint64_t> ImageReferenceBlobsCreated{0}, ImageReferenceBlobsReused{0}, ImageReferenceBlobsFailed{0};
     std::atomic<uint64_t> ImageReferenceBytes{0}, ImageReferencesMissing{0};

@@ -1,5 +1,20 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P16 / P03·P06 · 보존 승인 뒤 중단 지점
+
+`37e7b97d`에서 이어갔다. [실측과 통제 시험](docs/VALIDATION.md#image-read-drop-stages-on-2026-12-30), [집계 정의](docs/ARCHITECTURE.md#image-read-drop-stages)와 [검사 명령](docs/COMMAND_REFERENCE.md#image-publication-diagnostics)을 참조한다.
+
+- **구현**은 읽기 원본을 큐에 넣기 전 중단 지점 8개와 거부된 크기 최댓값을 원장·파이프라인·조회에 기록한다. 독립 검사에서 `drop_stages`와 `unlocated_drops`를 분리했다. 이전 기록 8개에서는 원인을 미상으로 남긴다.
+- **새 실제 장치 시험**에서 2,532행, 41회 승인 중 4회가 예상 크기 2 MiB 한도를 초과했다. 최대 9,620,992바이트였다. 순번으로 찾은 누락은 1건이고 3건은 위치 미확인이다. 게시 검사 종료 코드는 3이다. 일반 후보 18개는 264,703ms 뒤에도 첫 성공을 기다렸다. 장치·서비스·시험 프로세스·추적 정리를 확인했다.
+- **오프라인·모의 시험**은 새 저널 이미지 파일 91개를 검증했다. 조각 30건, 순회 12건의 원래 판정을 재현했다. 명세 1건은 입력이 부족했고 순회 전체 비교 완료는 0건이다. 실제 원본의 메모리 변형 28건과 모의 변형 93건을 거부했다. Release 전체 자체 시험·기본 프로세스 검증·공개 내용 시험 186건이 통과했다.
+
+### 재개 순서
+
+1. 읽기 원본을 기록하는 순회가 파일 한도를 넘기 전에 조각을 끝내도록 제한한다. 참조·재확인과 순번을 보존하고, 연속 정상 페이지 모의 시험과 동일한 실제 배경 수집에서 큐·파일·세션 예산, 진행량과 재생을 검증한다. 7건의 참조 보존 실패와 닫힐 때까지 미완료인 순회는 별개다.
+2. 257·1,025 변동 집합과 일반 후보 기아, 일부 CID 중단, 실제 연결 교체, 100 MiB 자연 교체·슬롯 재사용, ASan 초기화 실패가 남았다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 운영·독립 평가를 이어간다. Gate 0은 진행 중이다.
+
+
 ## 2026-12-30 · Gate 0 P16 / P03·P06 · 이미지 게시 진단과 보존 원본 재생
 
 `7aa26306`에서 이어갔다. [검증 결과](docs/VALIDATION.md#image-publication-diagnostics-on-2026-12-30), [판독 명령](docs/COMMAND_REFERENCE.md#image-publication-diagnostics)과 [분모](docs/ARCHITECTURE.md#image-publication-diagnostics)를 참조한다.

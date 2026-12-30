@@ -199,8 +199,10 @@ namespace
 
     constexpr size_t EvidenceReceiptBudget = 8 * 1024 * 1024;
 
+    constexpr uint64_t ImageReadPayloadLimit = EvidenceBundleMaxJsonBytes - 256;
+
     std::wstring ImageReadArchiveJson(const std::wstring& originalPayload, const ExecutableSweepReference* reference,
-        const std::wstring& persistence, const std::wstring& failure, bool sliceInputs)
+        const std::wstring& persistence, const std::wstring& failure, bool sliceInputs, uint64_t* rejectedBytes = nullptr)
     {
         auto payload = originalPayload;
         if (payload.empty() || payload.back() != L'}') { return L""; }
@@ -221,7 +223,18 @@ namespace
         }
         const auto bytes = mcpjson::WideToUtf8(payload);
         ContentHash hash;
-        if (bytes.size() > EvidenceBundleMaxJsonBytes - 256 || !hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())) { return L""; }
+        if (bytes.size() > ImageReadPayloadLimit)
+        {
+            if (rejectedBytes != nullptr)
+            {
+                *rejectedBytes = bytes.size();
+            }
+            return L"";
+        }
+        if (bytes.empty() || !hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()))
+        {
+            return L"";
+        }
         const auto digest = hash.Finish();
         return digest.empty() ? L"" : L"{\"schema\":" + mcpjson::Quote(sliceInputs ? L"kn.image_reads.v3" : reference == nullptr ? L"kn.image_reads.v1" : L"kn.image_reads.v2") +
             L",\"payload_sha256\":" + mcpjson::Quote(digest) + L",\"payload\":" + payload + L"}";
@@ -315,6 +328,29 @@ namespace
     }
 }
 
+std::wstring ImageReadDropReport::Json() const
+{
+    static constexpr const wchar_t* names[] =
+    {
+        L"before_ticket_exception", L"retention_denied", L"estimate_limit", L"slice_inputs_unavailable",
+        L"payload_limit", L"archive_failed", L"queue_rejected", L"after_ticket_exception"
+    };
+    static_assert(std::size(names) == static_cast<size_t>(ImageReadDrop::Count));
+    const auto n = [](uint64_t value)
+    {
+        return mcpjson::Quote(std::to_wstring(value));
+    };
+    auto json = L"{\"schema\":\"kn.image_read_drops.v1\",\"estimate_limit_bytes\":" + n(EvidenceBundleMaxJsonBytes) +
+        L",\"payload_limit_bytes\":" + n(ImageReadPayloadLimit) +
+        L",\"max_rejected_estimate_bytes\":" + n(MaxRejectedEstimate) +
+        L",\"max_rejected_payload_bytes\":" + n(MaxRejectedPayload);
+    for (size_t i = 0; i < Counts.size(); ++i)
+    {
+        json += L",\"" + std::wstring(names[i]) + L"\":" + n(Counts[i]);
+    }
+    return json + L"}";
+}
+
 void KernelMonitor::RequestPipelineStop()
 {
     StopRequested.store(true);
@@ -363,7 +399,7 @@ void KernelMonitor::ResetPipeline()
     ImageReadsQueued.store(0);
     ImageReadsWritten.store(0);
     ImageReadsFailed.store(0);
-    ImageReadsDropped.store(0);
+    ImageReadDrops.Reset();
     ImageReadsBytes.store(0);
     ImageReadsLedgerFailed.store(0);
     ImageJournal.reset(); ImageJournalPrivate = false;
@@ -1326,6 +1362,12 @@ uint64_t KernelMonitor::QueueImageReadSet(const ObservationRoutedReadSet& reads,
     uint64_t retentionEpisode, KmonAcquisitionWindow acquisition, KmonArtifactReads sourceReads)
 {
     KmonPublicationAdmission admission{PublicationTimings, KmonPublicationFamily::Image};
+    const auto reject = [this](ImageReadDrop reason, uint64_t bytes = 0) noexcept -> uint64_t
+    {
+        ImageReadDrops.Record(reason, bytes);
+        return 0;
+    };
+    auto exception = ImageReadDrop::BeforeTicketException;
     try
     {
         ImageRetentionRequest retention;
@@ -1369,13 +1411,20 @@ uint64_t KernelMonitor::QueueImageReadSet(const ObservationRoutedReadSet& reads,
         }
         const auto ticket = ImageRetention.Acquire(std::move(retention),
             reference != nullptr && reference->Artifact != nullptr ? reference->Artifact->Bytes.size() : 0);
-        if (!ticket) { ImageReadsDropped.fetch_add(1); return 0; }
+        if (!ticket)
+        {
+            return reject(ImageReadDrop::RetentionDenied);
+        }
+        exception = ImageReadDrop::AfterTicketException;
         uint64_t estimate = reads.Attempts.Reads.size() * 1400ull;
         for (const auto& receipt : reads.Attempts.Reads)
         {
             for (const auto& span : receipt.Result.Spans) { estimate += span.Bytes.size() * 2ull; }
         }
-        if (estimate > EvidenceBundleMaxJsonBytes) { ImageReadsDropped.fetch_add(1); return 0; }
+        if (estimate > EvidenceBundleMaxJsonBytes)
+        {
+            return reject(ImageReadDrop::EstimateLimit, estimate);
+        }
         const auto n = [](uint64_t value) { return mcpjson::Quote(std::to_wstring(value)); };
         auto payload = L"{\"image\":" + mcpjson::Quote(image) + L",\"image_base\":" + n(imageBase) +
             L",\"boot_id\":" + mcpjson::Quote(identity.BootId) + L",\"pid\":" + n(identity.ProcessId) +
@@ -1384,7 +1433,10 @@ uint64_t KernelMonitor::QueueImageReadSet(const ObservationRoutedReadSet& reads,
         if (slice != nullptr)
         {
             const auto inputs = ImageSliceInputsJson(*slice);
-            if (inputs.empty()) { ImageReadsDropped.fetch_add(1); return 0; }
+            if (inputs.empty())
+            {
+                return reject(ImageReadDrop::SliceInputsUnavailable);
+            }
             payload.pop_back();
             payload += L",\"slice_inputs\":" + inputs + L"}";
         }
@@ -1398,8 +1450,12 @@ uint64_t KernelMonitor::QueueImageReadSet(const ObservationRoutedReadSet& reads,
         item.HasReference = reference != nullptr;
         item.HasSliceInputs = slice != nullptr;
         if (reference != nullptr) { item.Reference = *reference; }
-        item.Json = ImageReadArchiveJson(payload, reference, L"pending", L"", item.HasSliceInputs);
-        if (item.Json.empty()) { ImageReadsDropped.fetch_add(1); return 0; }
+        uint64_t rejectedBytes = 0;
+        item.Json = ImageReadArchiveJson(payload, reference, L"pending", L"", item.HasSliceInputs, &rejectedBytes);
+        if (item.Json.empty())
+        {
+            return reject(rejectedBytes ? ImageReadDrop::PayloadLimit : ImageReadDrop::ArchiveFailed, rejectedBytes);
+        }
         if (mcpjson::WideToUtf8(sliceJson).size() <= EvidenceBundleMaxJsonBytes) { item.SliceJson = sliceJson; }
         const bool hasSlice = !item.SliceJson.empty();
         const auto id = item.Id;
@@ -1410,14 +1466,20 @@ uint64_t KernelMonitor::QueueImageReadSet(const ObservationRoutedReadSet& reads,
         for (const auto& call : reads.ParserReads) { item.Io.Expect(call.Accepted, call.Length); }
         item.Publication = {acquisition, GetTickCount64(), true};
         item.Io.Queued = ObservationPublicationNowUs();
-        if (!CapturedImageReadSets.Push(std::move(item))) { ImageReadsDropped.fetch_add(1); return 0; }
+        if (!CapturedImageReadSets.Push(std::move(item)))
+        {
+            return reject(ImageReadDrop::QueueRejected);
+        }
         admission.Admitted = true;
         ImageReadsQueued.fetch_add(1);
         if (hasSlice) { ImageSlicesQueued.fetch_add(1); }
         else { ImageSlicesUnavailable.fetch_add(1); }
         return id;
     }
-    catch (...) { ImageReadsDropped.fetch_add(1); return 0; }
+    catch (...)
+    {
+        return reject(exception);
+    }
 }
 
 KmonPublicationResult KernelMonitor::PersistImageReadSet(CapturedImageReads& reads, ReadyImageSweep* readySweep) noexcept
@@ -1818,9 +1880,11 @@ KmonPublicationResult KernelMonitor::CloseImageReadCollection() noexcept
         const bool admitted = EnsureImageStoreLease(nullptr);
         if (admitted) { std::filesystem::create_directories(folder, ec); }
         const auto id = std::to_wstring(EvidenceCollectionEpoch.load());
+        const auto readDrops = ImageReadDrops.Snapshot();
         const auto json = L"{\"schema\":\"kn.image_read_session.v1\",\"collection_id\":" + mcpjson::Quote(id) +
             L",\"queued\":" + std::to_wstring(ImageReadsQueued.load()) + L",\"written\":" + std::to_wstring(ImageReadsWritten.load()) +
-            L",\"failed\":" + std::to_wstring(ImageReadsFailed.load()) + L",\"dropped\":" + std::to_wstring(ImageReadsDropped.load()) +
+            L",\"failed\":" + std::to_wstring(ImageReadsFailed.load()) + L",\"dropped\":" + std::to_wstring(readDrops.Total()) +
+            L",\"drop_stages\":" + readDrops.Json() +
             L",\"pending\":" + std::to_wstring(CapturedImageReadSets.Size()) + L",\"bytes\":" + std::to_wstring(ImageReadsBytes.load()) +
             L",\"reference_blobs_created\":" + std::to_wstring(ImageReferenceBlobsCreated.load()) +
             L",\"reference_blobs_reused\":" + std::to_wstring(ImageReferenceBlobsReused.load()) +
@@ -2895,7 +2959,9 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"image_read_sets_queued"] = std::to_wstring(ImageReadsQueued.load());
         event.Evidence[L"image_read_sets_written"] = std::to_wstring(ImageReadsWritten.load());
         event.Evidence[L"image_read_sets_failed"] = std::to_wstring(ImageReadsFailed.load());
-        event.Evidence[L"image_read_sets_dropped"] = std::to_wstring(ImageReadsDropped.load());
+        const auto readDrops = ImageReadDrops.Snapshot();
+        event.Evidence[L"image_read_sets_dropped"] = std::to_wstring(readDrops.Total());
+        event.Evidence[L"image_read_drop_stages_json"] = readDrops.Json();
         event.Evidence[L"image_read_sets_pending"] = std::to_wstring(CapturedImageReadSets.Size());
         event.Evidence[L"image_read_set_bytes"] = std::to_wstring(ImageReadsBytes.load());
         event.Evidence[L"image_read_ledger_failed"] = std::to_wstring(ImageReadsLedgerFailed.load());

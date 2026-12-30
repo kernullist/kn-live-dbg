@@ -6,6 +6,9 @@ from pathlib import PureWindowsPath
 
 LANES = ("first_difference", "observation_gap", "repeat_or_clean")
 MIB = 1 << 20
+DROP_COUNTS = ("before_ticket_exception", "retention_denied", "estimate_limit", "slice_inputs_unavailable",
+               "payload_limit", "archive_failed", "queue_rejected", "after_ticket_exception")
+DROP_BYTES = ("estimate_limit_bytes", "payload_limit_bytes", "max_rejected_estimate_bytes", "max_rejected_payload_bytes")
 
 
 def check(condition):
@@ -104,6 +107,21 @@ def retention(policy, f, counts, saved, eligible):
                       ("reference_bytes", "image_reference_bytes"), ("reference_held", "image_reference_reserved_bytes")):
         check(totals[name] == number(f[key]))
     return totals
+
+
+def drop_stages(data, lanes, dropped):
+    check(type(data) is dict and data["schema"] == "kn.image_read_drops.v1" and
+          set(data) == {"schema", *DROP_COUNTS, *DROP_BYTES})
+    stages = {name: number(data[name]) for name in (*DROP_COUNTS, *DROP_BYTES)}
+    check(stages["estimate_limit_bytes"] == 2 * MIB and stages["payload_limit_bytes"] == 2 * MIB - 256)
+    for key in ("estimate", "payload"):
+        peak = stages["max_rejected_" + key + "_bytes"]
+        check(peak > stages[key + "_limit_bytes"] if stages[key + "_limit"] else peak == 0)
+    check(stages["max_rejected_estimate_bytes"] % 2 == 0)
+    check(sum(stages[name] for name in DROP_COUNTS) == dropped)
+    check(stages["retention_denied"] == lanes["denied"])
+    check(sum(stages[name] for name in DROP_COUNTS[2:]) == lanes["abandoned"])
+    return stages
 
 
 class ImagePublication:
@@ -267,6 +285,7 @@ class ImagePublication:
         if not metadata:
             check(set(self.manifests) == set(self.slices))
         progress.update(visible_ordinal_gaps=gaps, unqueued_terminal_rows=unqueued,
+                        unlocated_drops=counts["read_sets_dropped"] - gaps - unqueued,
                         terminal_rows=len(self.terminals), metadata_losses=metadata,
                         missing_manifests=counts["sweeps_started"] - len(self.manifests))
         return (not metadata and len(self.terminals) == counts["sweep_terminals_observed"] and
@@ -315,10 +334,14 @@ class ImagePublication:
         lanes = retention(self.evidence(f, "image_retention"), f, self.counts, self.saved, self.eligible)
         rejected = lanes["abandoned"] + lanes["denied"]
         check(rejected <= c["read_sets_dropped"])
+        stages = None
+        if "image_read_drop_stages_json" in f:
+            stages = drop_stages(self.evidence(f, "image_read_drop_stages_json"), lanes, c["read_sets_dropped"])
+            rejected += stages["before_ticket_exception"]
         check(s["recipes"] - c["journal_read_batches_failed"] <= lanes["complete"] <=
               min(s["recipes"], c["journal_read_batches_committed"]))
         report.update(s)
-        report.update(attempted=read + c["read_sets_dropped"], dropped=c["read_sets_dropped"],
+        report.update(attempted=read + c["read_sets_dropped"], dropped=c["read_sets_dropped"], drop_stages=stages,
                       abandoned=lanes["abandoned"], denied=lanes["denied"], complete_batches=lanes["complete"],
                       read_commits=c["journal_read_batches_committed"], journal_closed=closed,
                       sweeps_started=c["sweeps_started"], sweep_terminals=c["sweep_terminals_observed"])

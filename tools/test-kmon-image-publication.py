@@ -72,6 +72,25 @@ def scenario(source, *, dropped=0, terminal=True, recipe=True):
 
 
 def publication_controls(run, source, api, reject):
+    def modern(*, unseen=0, **updates):
+        stages = dict(schema="kn.image_read_drops.v1", estimate_limit_bytes="2097152", payload_limit_bytes="2096896",
+                      max_rejected_estimate_bytes="0", max_rejected_payload_bytes="0", before_ticket_exception="0",
+                      retention_denied="0", estimate_limit="0", slice_inputs_unavailable="0", payload_limit="0",
+                      archive_failed="0", queue_rejected="0", after_ticket_exception="0")
+        stages.update(updates)
+        count = sum(int(v) for k, v in stages.items() if k != "schema" and not k.endswith("_bytes"))
+        rows = scenario(source, dropped=count - unseen, terminal=not unseen)
+        f = rows[-3]["evidence"]
+        f["image_read_sets_dropped"] = str(count)
+        f["image_read_drop_stages_json"] = json.dumps(stages)
+        policy = json.loads(f["image_retention"])
+        attempted = count + 1 - int(stages["before_ticket_exception"])
+        admitted = attempted - int(stages["retention_denied"])
+        policy["classes"][1].update(attempted=str(attempted), admitted=str(admitted), abandoned=str(admitted - 1),
+                                    slot_denied=stages["retention_denied"])
+        f["image_retention"] = json.dumps(policy)
+        return rows
+
     def log(rows):
         for i, row in enumerate(rows, 1):
             row["seq"] = i
@@ -88,7 +107,20 @@ def publication_controls(run, source, api, reject):
     good = read(rows, 0)
     assert good["matched"] and good["passed"] and good["read_commits"] == good["complete_batches"] == 1
     assert good["terminal_manifests"] == good["sweep_claims"] == good["sweep_commits"] == 1
-    assert all(type(v) is int for k, v in good.items() if k not in ("matched", "passed", "journal_closed"))
+    assert good["drop_stages"] is None
+    assert all(type(v) is int for k, v in good.items() if k not in ("matched", "passed", "journal_closed", "drop_stages"))
+    assert read(modern(), 0)["drop_stages"]["payload_limit"] == 0
+    combined = modern(before_ticket_exception="1", retention_denied="2", estimate_limit="3", payload_limit="4",
+                      slice_inputs_unavailable="1", archive_failed="2", queue_rejected="3", after_ticket_exception="4",
+                      max_rejected_estimate_bytes="2097154", max_rejected_payload_bytes="2096897")
+    split_drops = read(combined, 3)
+    assert split_drops["matched"] and not split_drops["passed"] and split_drops["dropped"] == 20
+    assert split_drops["abandoned"] == 17 and split_drops["denied"] == 2
+    assert split_drops["drop_stages"]["max_rejected_payload_bytes"] == 2096897
+    unlocated = read(modern(unseen=3, estimate_limit="4", max_rejected_estimate_bytes="9620992"), 3)
+    assert not unlocated["matched"] and not unlocated["passed"]
+    assert unlocated["unlocated_drops"] == 3 and unlocated["visible_ordinal_gaps"] == 1
+    assert unlocated["drop_stages"]["estimate_limit"] == unlocated["abandoned"] == 4
     assert ".kn" not in json.dumps(good)
     parts = raw.splitlines(keepends=True)
     first, second = b"".join(parts[:-4]), b"".join(parts[-4:])
@@ -97,6 +129,7 @@ def publication_controls(run, source, api, reject):
     assert split["image_publication"] == good
 
     lost = read(scenario(source, dropped=5), 3)
+    assert lost["drop_stages"] is None
     assert lost["matched"] and not lost["passed"]
     assert lost["visible_ordinal_gaps"] == lost["abandoned"] == lost["missing_entries"] == 5
     close = read(scenario(source, terminal=False), 3)
@@ -125,7 +158,7 @@ def publication_controls(run, source, api, reject):
     f["image_retention"] = json.dumps(policy)
     missing = read(tail, 3)
     assert missing["matched"] and missing["visible_ordinal_gaps"] == 2 and missing["unqueued_terminal_rows"] == 1
-    assert missing["missing_entries"] == 0 and missing["dropped"] == 3
+    assert missing["missing_entries"] == missing["unlocated_drops"] == 0 and missing["dropped"] == 3
     assert not read(deepcopy(source), 3)["matched"]
     for i in (-6, -5, -4):
         incomplete = deepcopy(rows)
@@ -138,6 +171,32 @@ def publication_controls(run, source, api, reject):
         assert not read(changed, 3)["passed"]
 
     def variants():
+        for k, value in (("schema", "kn.image_read_drops.v2"), ("new", "0"), ("estimate_limit_bytes", "2097154"),
+                         ("payload_limit_bytes", "2096895"), ("max_rejected_estimate_bytes", "2097152"),
+                         ("max_rejected_estimate_bytes", "2097153"), ("max_rejected_payload_bytes", "2096896"),
+                         ("max_rejected_payload_bytes", "18446744073709551616"), ("estimate_limit", "2"),
+                         ("payload_limit", "04"), ("queue_rejected", True), ("archive_failed", None),
+                         ("slice_inputs_unavailable", "0"), ("after_ticket_exception", 4)):
+            copy = deepcopy(combined)
+            f = copy[-3]["evidence"]
+            stages = json.loads(f["image_read_drop_stages_json"])
+            stages[k] = value
+            f["image_read_drop_stages_json"] = json.dumps(stages)
+            yield copy
+        for updates in (dict(retention_denied="1", before_ticket_exception="2"),
+                        dict(retention_denied="1", queue_rejected="4"), dict(archive_failed="1", before_ticket_exception="2")):
+            copy = deepcopy(combined)
+            f = copy[-3]["evidence"]
+            stages = json.loads(f["image_read_drop_stages_json"])
+            stages.update(updates)
+            f["image_read_drop_stages_json"] = json.dumps(stages)
+            yield copy
+        for k in ("max_rejected_estimate_bytes", "max_rejected_payload_bytes"):
+            yield modern(**{k: "2097154"})
+        for malformed in ("null", "[]", "{}", '{"schema":"a","schema":"b"}'):
+            copy = modern()
+            copy[-3]["evidence"]["image_read_drop_stages_json"] = malformed
+            yield copy
         for i, fields in (
             (-6, (("read_set_queued_id", "30"), ("read_operation_id", "kmon-image:23:29"),
                   ("read_operation_id", "kmon-image:22:30"), ("read_operation_id", "kmon-image:22:32"),

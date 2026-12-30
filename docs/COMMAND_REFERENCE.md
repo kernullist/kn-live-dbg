@@ -10928,8 +10928,10 @@ check final resident work. Neither option opens any named artifacts.
 | --- | --- |
 | `attempted`, `read_rows`, `dropped` | All read-set admission attempts, recorded writer results and drops |
 | `denied`, `abandoned` | Reservation refused, or ticket released without a finished publication |
+| `drop_stages` | Counts and maximum rejected sizes at admission, or `null` when the original recording lacks this breakdown |
 | `read_files`, `recipes`, `slice_claims`, `complete_batches` | Reported raw files, recipes, original claims and complete journal batches |
 | `visible_ordinal_gaps` | Absent earlier ordinals exposed by later slices or an unqueued terminal |
+| `unlocated_drops` | Remaining drops after subtracting visible gaps and unqueued terminal rows. A nonzero value prevents a match even with known failure stages |
 | `missing_entries` | Missing entries reported inside manifests |
 | `terminal_manifests`, `close_manifests` | Manifests triggered by a terminal slice or by closing an unfinished sweep |
 | `sweep_claims`, `sweep_commits` | Original claims and committed manifest transactions |
@@ -10942,6 +10944,16 @@ can reconcile and return 3. Contradictions return 1. Missing the
 required digest option returns 2. For a separate check of retained
 files, use `--offline !kmon journal` and `--offline !kmon replay-image`
 on explicit trusted paths. See [device results](VALIDATION.md#image-publication-diagnostics-on-2026-12-30).
+
+The final `coverage.pipeline` field `image_read_drop_stages_json` and
+`drop_stages` in the image ledger and hunt store use the same
+[accounting](ARCHITECTURE.md#image-read-drop-stages). An exception
+before acquiring a ticket counts toward `dropped`. A policy refusal
+counts toward `denied`. After admission, check `estimate_limit`,
+`slice_inputs_unavailable`, `payload_limit`, `archive_failed`,
+`queue_rejected` and `after_ticket_exception` against `abandoned`.
+The maximum estimate and maximum encoded payload use bytes. An
+absent breakdown gives no evidence for the cause of a drop.
 
 <a id="default-recording-rotation"></a>
 

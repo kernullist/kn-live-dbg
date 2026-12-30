@@ -389,6 +389,15 @@ file label, journal outcome or a retention count on separate rehashed
 copies. Keep the [diagnostic result](VALIDATION.md#image-publication-diagnostics-on-2026-12-30)
 separate from journal membership and offline replay.
 
+For [image read drops](ARCHITECTURE.md#image-read-drop-stages), compare
+the closed pipeline breakdown with the final image ledger. Check the
+two rejected maxima against their respective byte limits. Test a
+reservation refusal separately from a full queue after reservation.
+Change a reason while preserving the total, move a peak onto its limit
+and introduce a nonzero peak with no corresponding rejection. Require
+an inconsistent record to fail. Keep prior logs without the field
+readable and leave their specific causes unknown.
+
 Repeat with `--require-outcomes` alone and with the revisit requirement.
 Compare the [decision counts](VALIDATION.md#candidate-boundary-outcomes-on-2026-12-29)
 with both lifetime samples in the controlled fixture. Check exit time

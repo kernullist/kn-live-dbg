@@ -365,6 +365,7 @@
     <ClInclude Include="CollectionRetentionBudget.h" />
     <ClInclude Include="EvidenceRetention.h" />
     <ClInclude Include="ImageRetentionPolicy.h" />
+    <ClInclude Include="ImageReadDrops.h" />
     <ClInclude Include="IrpRetentionPolicy.h" />
     <ClInclude Include="EvidenceGraph.h" />
     <ClInclude Include="ExecutionSurfaceCore.h" />

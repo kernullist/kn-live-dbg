@@ -3898,6 +3898,29 @@ claim, a journal commit and a terminal sweep are separate facts.
 The [device replay](VALIDATION.md#image-publication-diagnostics-on-2026-12-30)
 exercises these distinctions.
 
+#### Image read drop stages
+
+[ImageReadDrops.h](../user/ImageReadDrops.h) counts one reason for
+each failed read-set admission. A short lock protects the counters
+and two maxima. The pipeline, session ledger and live hunt query each
+derive the total and breakdown from one copy. Encoding runs outside
+the lock. A session reset clears the counts and maxima together.
+Other fields can still change while a live query runs. Reconcile
+across producers and the writer only after shutdown.
+
+In `kn.image_read_drops.v1`, `before_ticket_exception` covers an exception
+before the caller obtained a reservation. A policy refusal increments
+`retention_denied`. The other six reasons account for abandoned tickets.
+The first size check estimates 1,400 bytes per receipt plus two bytes
+per stored byte and compares the sum with 2 MiB. Slice inputs must then
+serialize separately. The archive checks the encoded UTF-8 payload,
+including any reference metadata, against 2 MiB minus 256 bytes for
+the wrapper. Both maxima cover only the rejected values at that check.
+The final writer checks the archive again after reference publication.
+Writer failures remain in the separate file and journal counts.
+Session totals cannot assign a reason to a particular missing ordinal
+when multiple failures occurred.
+
 ### Memory reads inside process inventories
 
 During the cross-view scan the CID collector receives the
