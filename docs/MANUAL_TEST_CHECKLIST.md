@@ -474,6 +474,14 @@ file digest and source evidence for that case.
   rows, including earlier waits. Test skipped and zero-duration calls,
   false results, cancellation, exceptions, a retry and reset separately.
   Mutate intervals and phase counts and recompute the test digests.
+- For [phase overlap](COMMAND_REFERENCE.md#scan-phase-overlap), compare
+  the first closed callback snapshot and last driver pass to the waits
+  in the original budget rows. Keep the active snapshot and remove the
+  first closed one before a later callback. The remaining maximum must
+  not supply the first duration. Check a split between the snapshots,
+  coincident endpoints, repeated closed snapshots and an inconsistent
+  cursor. Record [coverage failures](VALIDATION.md#scan-phase-overlap-on-2026-12-30)
+  even if the queue timing agrees.
 - Run `tools/validate-symbol-index.ps1` with the [driver inventory](ARCHITECTURE.md#driver-inventory-within-a-discovery-pass)
   controls. Check generation changes, order, expiry on either side
   of the query and loss of inventory separately. In the live test

@@ -873,12 +873,165 @@ def driver_pass_cost(scheduler, windows, cutoff):
                 outside_calls_ms=outside, wait_scan=wait_scan, queue_overlap_ms=overlap(first, end), calls=costs)
 
 
+class ScanPhases:
+    """Relate closed phase intervals to the same serial process schedule."""
+
+    outcomes = (("returned", "service"), ("continued", "continued_service"),
+                ("cancelled", "cancelled_service"), ("faults", "failed_service"))
+
+    def __init__(self):
+        self.budgets = array("Q")
+        self.tick = self.previous = self.first = None
+        self.closed_cursor = None
+        self.last_dispatch = self.last_end = None
+        self.missing = False
+
+    def add(self, budget):
+        require(self.tick is None or int(budget["dispatched_ms"]) >= self.tick)
+        self.last_dispatch, self.last_end = budget["dispatched_ms"], int(budget["ended_ms"])
+        stop = budget["stopped"]
+        self.budgets.extend((budget["preparation_ms"], budget["execution_ms"], budget["total_calls"],
+                             STOP_REASONS.index(stop) + 1 if stop else 0))
+
+    def snapshot(self, fields, scheduler):
+        if scheduler is None or "interval_end_ms" not in fields:
+            self.missing = True
+            return
+        require(decimal_count(fields["interval_end_ms"]) and scheduler["schema"] == "kn.discovery_scheduling.v1"
+                and scheduler["clock_domain"] == "GetTickCount64_ms" and scheduler["invalid_clocks"] == "0")
+        tick = int(fields["interval_end_ms"])
+        require(self.tick is None or tick >= self.tick)
+        hidden = [r for r in scheduler["phases"] if r["phase"] == "hidden_processes"]
+        if scheduler["active_phase"] == "hidden_processes":
+            self.missing = True
+            return
+        require(len(hidden) == 1 and hidden[0]["attempts"] == str(len(self.budgets) // 4)
+                and hidden[0]["last_attempt_ms"] == self.last_dispatch
+                and (self.last_end is None or self.last_end <= tick))
+        rows = [r for r in scheduler["phases"] if r["phase"] == "hook_callbacks"]
+        if not rows:
+            self.missing = True
+            return
+        require(len(rows) == 1)
+        phase = rows[0]
+        active = scheduler["active_phase"] == "hook_callbacks"
+        require(all(decimal_count(phase[k]) for k in ("attempts", "overruns")))
+        n, overruns = int(phase["attempts"]), int(phase["overruns"])
+        names = []
+        completed = 0
+        for key, timing in self.outcomes:
+            require(decimal_count(phase[key]) and service_histogram_matches(phase[timing], phase[key]))
+            completed += int(phase[key])
+            if phase[key] != "0":
+                names.append((key, timing))
+        require(n == completed + active and overruns <= completed
+                and service_histogram_matches(phase["attempt_gap"], str(max(0, n - 1))))
+        last, returned = phase["last_attempt_ms"], phase["last_return_ms"]
+        require((decimal_count(last) and int(last) <= tick) if n else last is None)
+        require((decimal_count(returned) and int(returned) <= tick) if phase["returned"] != "0" else returned is None)
+        if active:
+            require(scheduler["active_service_ms"] == str(tick - int(last)))
+        if self.previous:
+            old = self.previous
+            old_n = int(old["attempts"])
+            new_completions = completed - sum(int(old[k]) for k, _ in self.outcomes)
+            require(n >= old_n and 0 <= overruns - int(old["overruns"]) <= new_completions)
+            if n == old_n:
+                require(last == old["last_attempt_ms"] and phase["attempt_gap"] == old["attempt_gap"])
+                if self.closed_cursor is not None:
+                    require(scheduler.get("callback_next_section") == self.closed_cursor)
+            else:
+                require(int(last) >= self.tick)
+                if old_n:
+                    maximum = int(phase["attempt_gap"]["max_ms"])
+                    span = int(last) - int(old["last_attempt_ms"])
+                    old_max = int(old["attempt_gap"]["max_ms"])
+                    require(old_max <= maximum <= max(old_max, span) and span <= (n - old_n) * maximum)
+            for key, timing in self.outcomes:
+                require(int(phase[key]) >= int(old[key])
+                        and int(phase[timing]["max_ms"]) >= int(old[timing]["max_ms"]))
+                if phase[key] == old[key]:
+                    require(phase[timing] == old[timing])
+            if phase["returned"] == old["returned"]:
+                require(returned == old["last_return_ms"])
+            else:
+                require(int(returned) >= self.tick)
+        cursor = scheduler.get("callback_next_section")
+        if "callback_next_section" in scheduler:
+            require(decimal_count(cursor) and int(cursor) < 8 and (n or cursor == "0"))
+        self.closed_cursor = None if active else cursor
+        if n == 1 and not active:
+            key, timing = names[0]
+            begin, duration = int(last), int(phase[timing]["max_ms"])
+            end = begin + duration
+            require(end <= tick and (duration <= 250 or overruns == 1)
+                    and (key != "returned" or returned == str(end)))
+            if not self.first and self.tick is not None:
+                require(end >= self.tick)
+            if key == "continued":
+                require(cursor is not None and cursor != "0")
+            if key == "returned":
+                require(cursor in (None, "0"))
+            for peer in scheduler["phases"]:
+                if peer["attempts"] != "0":
+                    require(decimal_count(peer["last_attempt_ms"])
+                            and not begin < int(peer["last_attempt_ms"]) < end)
+            if self.first:
+                require(self.first == (begin, end, key))
+            self.first = begin, end, key
+        self.tick, self.previous = tick, phase
+
+    def interval(self, windows, begin, end, outcome):
+        result = dict(elapsed_ms=end - begin, outcome=outcome, wait_scan=None, queue_overlap_ms=0, scan=None)
+        for i in range(0, len(windows), 3):
+            due, dispatch, returned = windows[i:i + 3]
+            require(end <= dispatch or begin >= returned)
+            overlap = min(end, dispatch) - max(begin, due)
+            if overlap <= 0:
+                continue
+            require(result["wait_scan"] is None)
+            j = 4 * (i // 3)
+            prep, execution, calls, reason = self.budgets[j:j + 4]
+            wait = dispatch - due
+            before, after = max(0, begin - due), dispatch - end
+            require(wait == before + overlap + after)
+            result.update(wait_scan=1 + i // 3, queue_overlap_ms=overlap,
+                          scan=dict(queue_ms=wait, queue_before_ms=before, queue_after_ms=after,
+                                    preparation_ms=prep, execution_ms=execution, age_ms=wait + prep + execution,
+                                    calls=calls, stopped=STOP_REASONS[reason - 1] if reason else ""))
+        return result
+
+    def finish(self, schedule, result, cutoff):
+        proof = dict(matched=False, passed=False, first_callback=None, last_driver_pass=None)
+        if not result["matched"]:
+            return proof
+        windows = schedule.windows
+        require(len(self.budgets) == 4 * result["timed_scans"])
+        cost = result.get("last_driver_pass")
+        if cost:
+            detail = schedule.final["last_driver_pass"]
+            start, finish = int(detail["dispatch_ms"]), int(detail["end_ms"])
+            driver = self.interval(windows, start, finish, detail["outcome"])
+            require(all(driver[k] == cost[k] for k in ("elapsed_ms", "wait_scan", "queue_overlap_ms")))
+            proof["last_driver_pass"] = driver
+        if self.first and not self.missing:
+            begin, end, key = self.first
+            require(end <= cutoff)
+            if cost:
+                require(finish <= begin or (cost["attempt"] > 1 and start >= end))
+            proof["first_callback"] = self.interval(windows, begin, end, key)
+        proof["matched"] = proof["first_callback"] is not None and proof["last_driver_pass"] is not None
+        proof["passed"] = proof["matched"] and result["passed"]
+        return proof
+
+
 class ScanSchedule:
     """Compare serial scan budgets with the final one-phase discovery group."""
 
-    def __init__(self, period):
+    def __init__(self, period, require_phases=False):
         require(count(period) and 1000 <= period < 1 << 32)
         self.period = period
+        self.phases = ScanPhases() if require_phases else None
         self.wait = Latency()
         self.service = Latency()
         self.cycle = Latency()
@@ -910,6 +1063,8 @@ class ScanSchedule:
         if not budget.get("scheduled") or not budget["clock_valid"]:
             self.broken = True
             return
+        if self.phases:
+            self.phases.add(budget)
         due, dispatch, start, end = (int(budget[k]) for k in ("due_ms", "dispatched_ms", "started_ms", "ended_ms"))
         require(budget["max_age_ms"] == SCAN_MAX_AGE_MS and budget["stopped"] != "clock_conflict")
         require(all(group["calls"] or not group["bytes"] for group in budget["groups"]))
@@ -1054,8 +1209,8 @@ class ScanSchedule:
 class RecordingCheck:
     """Check a single closed native recording across all supplied files."""
 
-    def __init__(self, period=None):
-        self.schedule = ScanSchedule(period) if period is not None else None
+    def __init__(self, period=None, require_phases=False):
+        self.schedule = ScanSchedule(period, require_phases) if period is not None else None
         self.boot = self.collector = self.epoch = None
         self.contract = None
         self.sequence = self.ordinal = 0
@@ -1093,8 +1248,13 @@ class RecordingCheck:
             if "final_drain" in fields:
                 require(fields["final_drain"] in ("true", "false"))
                 r["final_drain"] = fields["final_drain"] == "true"
-                if self.schedule and r["final_drain"] and "discovery_scheduling_json" in fields:
-                    self.schedule.final = evidence(fields, "discovery_scheduling_json")
+                if self.schedule and (self.schedule.phases or r["final_drain"]):
+                    summary = (evidence(fields, "discovery_scheduling_json")
+                               if "discovery_scheduling_json" in fields else None)
+                    if self.schedule.phases:
+                        self.schedule.phases.snapshot(fields, summary)
+                    if r["final_drain"]:
+                        self.schedule.final = summary
             else:
                 missing = True
         if kind in ("coverage.process_reads", "coverage.process_candidates"):
@@ -1224,7 +1384,7 @@ def recording_rows(parts, digest, rotations, boundaries=None):
 
 
 def read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period=None,
-               require_default_rotation=False, *, observe_row=None):
+               require_default_rotation=False, *, observe_row=None, require_scan_phases=False):
     require(1 <= len(parts) <= ROTATION_COUNT)
     require(not require_default_rotation or len(parts) > 1)
     maximum = ROTATION_BYTES if len(parts) > 1 else 256 << 20
@@ -1234,7 +1394,8 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
             require(hex_field(expected, 64))
     receipt = None
     require(period is None or parts[0][2] is not None)
-    recording = RecordingCheck(period) if parts[0][2] is not None else None
+    require(period is not None or not require_scan_phases)
+    recording = RecordingCheck(period, require_scan_phases) if parts[0][2] is not None else None
     if recording:
         require_outcomes = True
     batches = BatchCheck(require_outcomes) if require_batches or require_outcomes else None
@@ -1282,11 +1443,15 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
                                                passed=matched and receipt["recording"]["matched"])
         if recording.schedule:
             receipt["scan_schedule"] = recording.schedule.finish(receipt)
+            if recording.schedule.phases:
+                receipt["scan_phases"] = recording.schedule.phases.finish(
+                    recording.schedule, receipt["scan_schedule"], receipt["end"]["cutoff_ms"])
     return receipt
 
 
 def live_log(path, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False,
-             recording_sha256=None, *, next_logs=(), period=None, require_default_rotation=False):
+             recording_sha256=None, *, next_logs=(), period=None, require_default_rotation=False,
+             require_scan_phases=False):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
@@ -1304,7 +1469,7 @@ def live_log(path, limit=None, require_initial_revisit=False, require_batches=Fa
             sources.append((file, stream, before))
             parts.append((stream, before[2], expected))
         receipt = read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period,
-                             require_default_rotation)
+                             require_default_rotation, require_scan_phases=require_scan_phases)
         for file, stream, before in sources:
             require(before == version(os.fstat(stream.fileno())) == version(file.stat()))
         return receipt
@@ -1332,8 +1497,12 @@ def main():
                         help="check every supplied boundary against the 100 MiB KMON rotation threshold")
     parser.add_argument("--require-scan-period-ms", type=int, metavar="N",
                         help="match at least two recorded scans to discovery statistics with fixed post-return delay N")
+    parser.add_argument("--require-scan-phases", action="store_true",
+                        help="measure the first callback dispatch and last driver pass against process scan waits")
     args = parser.parse_args()
     period = args.require_scan_period_ms
+    if args.require_scan_phases and period is None:
+        parser.error("--require-scan-phases requires --require-scan-period-ms")
     if period is not None and (not args.require_recording or not 1000 <= period < 1 << 32):
         parser.error("--require-scan-period-ms needs --require-recording and 1000 to 4294967295 milliseconds")
     if args.require_recording is not None and not hex_field(args.require_recording, 64):
@@ -1349,10 +1518,12 @@ def main():
     result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit,
                       args.require_batches, args.require_outcomes, args.require_recording,
                       next_logs=[(Path(name), value.lower()) for name, value in args.next_log], period=period,
-                      require_default_rotation=args.require_default_rotation)
+                      require_default_rotation=args.require_default_rotation,
+                      require_scan_phases=args.require_scan_phases)
     print(json.dumps(result, separators=(",", ":")))
     missed = (("budget" in result and not result["budget"]["passed"]) or
               (args.require_default_rotation and not result["default_rotation"]["passed"]) or
+              (args.require_scan_phases and not result["scan_phases"]["passed"]) or
               (period is not None and not result["scan_schedule"]["passed"]) or
               (args.require_initial_revisit and not result["initial_revisit"]["passed"]) or
               (args.require_batches and not result["batches"]["passed"]) or

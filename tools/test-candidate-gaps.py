@@ -1038,6 +1038,132 @@ def callback_controls(check, schedule, histogram, expected, begin):
     del schedule["callback_next_section"]
 
 
+def phase_controls(run, raw, period, histogram):
+    source = [json.loads(line) for line in raw.splitlines()]
+    base = source[-3]
+    final = json.loads(base["evidence"]["discovery_scheduling_json"])
+    budgets = [json.loads(r["evidence"]["process_budget_json"]) for r in source[:-3]]
+    cutoff = json.loads(source[-1]["evidence"]["session_end_json"])["cutoff_ms"]
+    driver_start = int(budgets[1]["due_ms"]) + 10
+    start = int(budgets[2]["due_ms"]) + 9
+    driver = dict(phase="unbacked_drivers", attempts="1", returned="1", faults="0", cancelled="0", continued="0",
+                  last_attempt_ms=str(driver_start), last_return_ms=str(driver_start + 20), service=histogram([20]),
+                  continued_service=histogram([]), failed_service=histogram([]), cancelled_service=histogram([]))
+    call = dict(call="modules", begin_ms=str(driver_start), end_ms=str(driver_start + 20), result="returned_false")
+    detail = dict(attempt="1", dispatch_ms=str(driver_start), end_ms=str(driver_start + 20),
+                  outcome="returned", calls=[call], outside_calls_ms="0")
+    callback = dict(phase="hook_callbacks", attempts="1", returned="0", faults="0", cancelled="0", continued="1",
+                    last_attempt_ms=str(start), last_return_ms=None, service=histogram([]), overruns="0",
+                    continued_service=histogram([35]), cancelled_service=histogram([]), failed_service=histogram([]),
+                    attempt_gap=histogram([]))
+    mapper = dict(group="mapper", cycle_active=True, started_cycles="1", returned_cycles="0", faulted_cycles="0",
+                  next_phase="hook_callbacks", remaining_phases="6", pending_since_ms=str(driver_start - 200))
+    final.update(policy="persistent_group_and_phase_rotation.v2", last_was_hidden=True, callback_next_section="1",
+                 last_driver_pass=detail)
+    final["groups"].append(mapper)
+    final["phases"].extend([driver, callback])
+    closed = deepcopy(final)
+    closed["last_was_hidden"] = False
+    closed["phases"][0].update(attempts="2", last_attempt_ms=budgets[1]["dispatched_ms"])
+    active = deepcopy(closed)
+    active.update(active_phase="hook_callbacks", active_service_ms="5", callback_next_section="0")
+    active["phases"][-1].update(continued="0", continued_service=histogram([]))
+    callback.update(attempts="2", returned="1", last_attempt_ms=str(start + 60), last_return_ms=str(start + 75),
+                    service=histogram([15]), attempt_gap=histogram([60]))
+    mapper.update(next_phase="callback_lifecycle", remaining_phases="5")
+    final.update(callback_next_section="0")
+
+    def recording(first=closed, running=active, end=final):
+        def event(scheduler, tick, drain):
+            row = deepcopy(base)
+            row["evidence"].update(interval_end_ms=str(tick), discovery_scheduling_json=json.dumps(scheduler),
+                                   final_drain="true" if drain else "false")
+            return row
+
+        rows = deepcopy(source)
+        rows[-3] = event(end, cutoff + 1, True)
+        if first:
+            rows.insert(2, event(first, start + 35, False))
+        if running:
+            rows.insert(2, event(running, start + 5, False))
+        for seq, row in enumerate(rows, 1):
+            row["seq"] = seq
+        return b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+
+    def digest(data):
+        return hashlib.sha256(data).hexdigest()
+
+    def read(data):
+        return API["read_parts"]([(io.BytesIO(data), len(data), digest(data))], None, False, False, False,
+                                 period, require_scan_phases=True)["scan_phases"]
+
+    def expected(index, duration, lead, outcome):
+        b = budgets[index - 1]
+        return dict(elapsed_ms=duration, outcome=outcome, wait_scan=index, queue_overlap_ms=duration,
+                    scan=dict(queue_ms=b["queue_ms"], queue_before_ms=lead,
+                              queue_after_ms=b["queue_ms"] - lead - duration, preparation_ms=b["preparation_ms"],
+                              execution_ms=b["execution_ms"], age_ms=b["age_ms"], calls=6, stopped=""))
+
+    data = recording()
+    proof = dict(matched=True, passed=True, first_callback=expected(3, 35, 9, "continued"),
+                 last_driver_pass=expected(2, 20, 10, "returned"))
+    assert "scan_phases" not in run(data, 0, recording=digest(data), period=period)
+    run(data, 2, recording=digest(data), phases=True)
+    same(run(data, 0, recording=digest(data), period=period, phases=True)["scan_phases"], proof)
+    split = sum(map(len, data.splitlines(keepends=True)[:3]))
+    same(run(data[:split], 0, recording=digest(data[:split]), period=period, phases=True,
+             next_logs=[(data[split:], digest(data[split:]))])["scan_phases"], proof)
+    absent = recording(first=None)
+    incomplete = run(absent, 3, recording=digest(absent), period=period, phases=True)
+    assert incomplete["scan_schedule"]["passed"]
+    same(incomplete["scan_phases"], dict(proof, first_callback=None, matched=False, passed=False))
+    duplicate = [json.loads(line) for line in data.splitlines()]
+    duplicate.insert(4, deepcopy(duplicate[3]))
+    for i, row in enumerate(duplicate, 1):
+        row["seq"] = i
+
+    def repeated():
+        return b"".join(json.dumps(row).encode() + b"\n" for row in duplicate)
+
+    same(read(repeated()), proof)
+    changed = deepcopy(closed)
+    changed["callback_next_section"] = "2"
+    duplicate[4]["evidence"]["discovery_scheduling_json"] = json.dumps(changed)
+    reject(lambda: read(repeated()))
+    duplicate[4] = dict(duplicate[4], evidence=deepcopy(duplicate[3]["evidence"]))
+    duplicate[4]["evidence"]["interval_end_ms"] = str(start + 34)
+    reject(lambda: read(repeated()))
+    del duplicate[4]["evidence"]["interval_end_ms"]
+    same(read(repeated()), dict(proof, first_callback=None, matched=False, passed=False))
+
+    changes = [
+        ((0, "phases", -1, "overruns"), "1"), ((0, "phases", -1, "last_attempt_ms"), str(start + 1)),
+        ((0, "callback_next_section"), "0"), ((0, "phases", -1, "continued_service", "max_ms"), "36"),
+        ((0, "phases", -1, "attempt_gap"), histogram([0])), ((0, "phases", 0, "attempts"), "3"),
+        ((0, "phases", 0, "last_attempt_ms"), budgets[2]["dispatched_ms"]), ((1, "active_service_ms"), "4"),
+        ((1, "active_phase"), None), ((1, "phases", -1, "continued"), "1"),
+        ((2, "phases", -1, "continued_service"), histogram([36])),
+        ((2, "phases", -1, "attempt_gap"), histogram([61])),
+        ((2, "phases", -1, "attempt_gap"), histogram([59])),
+    ]
+    for path, invalid in changes:
+        updated = deepcopy((closed, active, final))
+        field = updated
+        for k in path[:-1]:
+            field = field[k]
+        field[path[-1]] = invalid
+        reject(lambda: read(recording(*updated)))
+
+    phases = API["ScanPhases"]()
+    phases.add(budgets[1])
+    for begin, end, expected_ms in ((0, 5, 0), (5, 5, 0), (3, 9, 4), (5, 10, 5), (13, 20, 0)):
+        r = phases.interval([5, 10, 13], begin, end, "returned")
+        assert r["queue_overlap_ms"] == expected_ms and (r["scan"] is None) == (not expected_ms)
+    for begin, end in ((9, 11), (11, 11), (9, 13)):
+        reject(lambda: phases.interval([5, 10, 13], begin, end, "returned"))
+    print(f"Simulated scan phase overlap passed, {len(changes)} rehashed changes rejected")
+
+
 def simulated_schedule(case, end, period, *, jitter):
     rows = native_rows(case, end)
     scans = rows[:-3]
@@ -1130,6 +1256,7 @@ def schedule_controls(run, case, end, skipped):
     assert not run(absent, 3, recording=digest(absent), period=period)["scan_schedule"]["matched"]
     same(check(), expected)
     raw = encode()
+    phase_controls(run, raw, period, histogram)
     deadline_controls(run, rows, skipped, deepcopy(schedule), histogram)
     schedule["policy"] = "persistent_group_and_phase_rotation.v2"
     reject(check)
@@ -1416,7 +1543,7 @@ def cli(steady, churn, failed, controls, distribution):
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
         def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False, recording=None,
-                next_logs=(), period=None, default_rotation=False):
+                next_logs=(), period=None, default_rotation=False, phases=False):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
@@ -1431,6 +1558,8 @@ def cli(steady, churn, failed, controls, distribution):
                 args += ["--require-recording", recording]
             if period is not None:
                 args += ["--require-scan-period-ms", str(period)]
+            if phases:
+                args.append("--require-scan-phases")
             if default_rotation:
                 args.append("--require-default-rotation")
             whole = hashlib.sha256(raw)

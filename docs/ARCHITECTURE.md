@@ -4525,6 +4525,36 @@ ran only this group in a dedicated thread. Matching aggregate timing
 does not identify the thread or independently authenticate every
 sample. Preserve the file digests and the test configuration separately.
 
+### Process waits across two discovery phases
+
+The [phase option](COMMAND_REFERENCE.md#scan-phase-overlap) adds
+four unsigned values per timed scan to the three clock readings
+used by schedule replay. They preserve preparation, execution,
+charged calls and the stop reason. During replay each intermediate
+`coverage.pipeline` sample must agree with the process dispatch
+count and last dispatch at that point. The sample clock is
+`interval_end_ms`, taken when the discovery counters were sampled.
+
+A first callback measurement needs a snapshot with exactly one
+dispatch, a completed outcome and one corresponding service sample.
+The single sample makes its maximum an exact duration. A snapshot
+taken during execution supplies only elapsed time. If the next
+snapshot already counts several attempts, the original duration
+may be unrecoverable. Check the cumulative attempts, outcome
+histograms, duration of a running callback and the previous clock
+before accepting the measurement. A repeated closed observation
+cannot advance the cursor without a new attempt.
+
+Intersect that first interval and the final recorded driver pass
+separately with each process wait from due to dispatch. An interval
+cannot cross a serial process dispatch or overlap two waits. A wait
+can include more than one phase. For each intersection the preceding
+wait, intersection and remaining wait sum to the published queue
+time. Add preparation and execution once for age at budget close.
+[Recorded examples](VALIDATION.md#scan-phase-overlap-on-2026-12-30)
+include a deadline before entry and another after 1,482 calls.
+Elapsed overlap includes time without CPU service.
+
 ### Candidate scan deadlines
 
 The [scan budget](../user/ProcessScanBudget.h) measures age from the

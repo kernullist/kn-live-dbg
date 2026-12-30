@@ -10908,6 +10908,36 @@ include an unavailable source or incomplete walk. The cursor gives
 no assurance that a callback was delivered or every target was
 verified.
 
+<a id="scan-phase-overlap"></a>
+
+**Compare process waits with the first callback and last driver pass**
+
+```powershell
+python -I -B tools/analyze-candidate-gaps.py --live-log $log --require-recording $savedSha256 `
+  --require-scan-period-ms 5000 --require-scan-phases
+```
+
+The optional check requires the recording and configured scan period.
+It works across rotations. Read `scan_phases.first_callback` and
+`scan_phases.last_driver_pass`. Each gives an elapsed duration and
+outcome. A null phase means the [measurement](ARCHITECTURE.md#process-waits-across-two-discovery-phases)
+was unavailable. A measured phase with null `wait_scan` and `scan`
+had no positive overlap with a recorded queue wait.
+
+For a positive overlap, `wait_scan` is one-based. In `scan`, add
+`queue_before_ms` and `queue_after_ms` to the phase's
+`queue_overlap_ms` to recover `queue_ms`. Preparation and execution
+are separate. Compare `age_ms`, `calls` and `stopped` with the
+[actual deadlines](VALIDATION.md#scan-phase-overlap-on-2026-12-30).
+Use `matched` for timing availability. `passed` also requires the
+recording and process schedule to pass. A missing interval or a
+failed schedule returns 3. Conflicting clocks or counters return 1
+without a report. Add `--require-initial-revisit` separately to
+require successful revisits. Timing alone cannot prove callback
+source completeness.
+
+**Read the driver call breakdown**
+
 When the recording includes `last_driver_pass`, the reader also
 checks the last `unbacked_drivers` attempt against its phase totals
 and every reconstructed process dispatch-to-return interval. It

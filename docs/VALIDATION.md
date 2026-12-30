@@ -39870,3 +39870,49 @@ and swapped trials. The concurrent mode rejected an absent batch
 epoch. The Release candidate suite passed all 1,253 batches across
 27 simulated sessions, 1,792 residence histories and the recording
 tests. All 186 public-content tests passed.
+
+## Scan phase overlap on 2026-12-30
+
+**Replay of actual device recordings.** The [phase reader](COMMAND_REFERENCE.md#scan-phase-overlap)
+checked the [two timed probes and three continuation trials](#callback-discovery-continuations-on-2026-12-30)
+against their saved digests and identical ring exports. It recovered
+both phase intervals from each closed recording. The table uses
+milliseconds and one-based process attempts. Preparation and queue
+time before the named phase were zero in every listed row.
+
+| Trial | Phase | Elapsed | Scan | Queue | Overlap | Queue after | Execution | Calls | Stop |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| First probe | Driver | 4,000 | 6 | 3,844 | 3,563 | 281 | 4,281 | 57,141 | None |
+| First probe | Callback | 27,265 | 13 | 26,984 | 26,781 | 203 | 0 | 0 | Deadline |
+| Second probe | Driver | 4,859 | 7 | 297 | 78 | 219 | 5,406 | 56,833 | None |
+| Second probe | Callback | 27,187 | 15 | 26,453 | 26,250 | 203 | 0 | 0 | Deadline |
+| Full rotation | Driver | 4,828 | 7 | 4,625 | 4,406 | 219 | 5,156 | 58,340 | None |
+| Full rotation | Callback | 8,015 | 15 | 7,391 | 7,172 | 219 | 3,625 | 0 | Deadline |
+| Bounded return | Driver | 4,469 | 6 | 3,797 | 3,500 | 297 | 5,172 | 57,317 | None |
+| Bounded return | Callback | 7,860 | 14 | 7,063 | 6,844 | 219 | 3,843 | 0 | Deadline |
+| Epoch correction | Driver | 4,703 | 6 | 4,750 | 4,484 | 266 | 6,750 | 1,482 | Deadline |
+| Epoch correction | Callback | 8,188 | 14 | 3,641 | 3,407 | 234 | 5,406 | 102,034 | None |
+
+Driver refers to the final recorded driver pass. Callback refers
+to the first dispatch, which returned in the first two trials and
+yielded in the last three. The last trial's scan 14 closed at
+9,047 ms of age. Scan 6 expired at 11,500 ms. The intersections
+measure co-occurrence and cannot isolate the cause of an overrun.
+Each strict replay still exited 3. The [short concurrent run](#owned-visits-during-background-scans-on-2026-12-30)
+contributed a 4,172 ms driver overlap. It never dispatched a
+callback, so the first duration stayed null and the phase check
+did not match. All six recordings retained their original verdicts
+on initial revisits. The device stayed closed during replay.
+
+**Review and controls.** On in-memory copies of the five longer
+recordings the reader rejected 63 changes with recomputed file
+digests. These changed phase counts, clock data, dispatch evidence,
+histograms and cursor state. The simulated schedule included
+positive queue time before and after both phases. The same result
+survived a file boundary between an active and a closed observation.
+Omitting the only closed first sample left the schedule valid but
+the first interval unavailable. Repeating a sample was valid until
+its cursor changed or its clock went backwards. Thirteen additional
+rehashed changes failed. The Release candidate controls passed
+1,253 batches across 27 simulated sessions and 1,792 residence
+histories. The public-content suite passed 186 tests.
