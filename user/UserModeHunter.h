@@ -10,6 +10,7 @@
 #include "KmonUserEvidence.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -377,7 +378,8 @@ bool EnumerateCidProcessIds(
     std::vector<uint32_t>* processIds,
     std::wstring* warning,
     bool* complete,
-    ProcessCidObservation* observation = nullptr);
+    ProcessCidObservation* observation = nullptr,
+    const std::function<bool()>& retryStopped = {});
 bool HuntDiskPeBoundsSelfTest();
 bool HuntBaseRelocationMaskSelfTest();
 bool HuntDynamicRelocationMaskSelfTest();

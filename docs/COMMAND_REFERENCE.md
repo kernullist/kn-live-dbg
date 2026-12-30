@@ -10144,6 +10144,11 @@ have a null `collector_succeeded`. Check `stopped` and `reason`.
   recheck leaves stability unknown. A changed snapshot requires two
   observations. Check `complete` and `published` even when the final
   attempt succeeded. See [CID collection attempts](ARCHITECTURE.md#cid-collection-attempts).
+  A stop before a retry leaves the last attempted outcome intact.
+  The collector can have a positive `observed` count and zero
+  `published`. An older trace can include a final failed retry with
+  no admitted read. Keep those requests in the original denominator.
+  A short attempt list alone cannot establish why retrying stopped.
 * A handle-owner row with `scope=handle_snapshot` retains module and
   procedure resolution and every native query even in the summary.
   Check `snapshot_parsed`, `snapshot_entries` and `snapshot_reason`

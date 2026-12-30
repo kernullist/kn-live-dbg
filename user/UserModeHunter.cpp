@@ -10770,7 +10770,8 @@ namespace
         uint32_t directoryTableBaseOffset,
         uint32_t userDirectoryTableBaseOffset,
         uint32_t highestKnownPid,
-        CidDirectEnumerationResult* result)
+        CidDirectEnumerationResult* result,
+        const std::function<bool()>& retryStopped = {})
     {
         bool ok = false;
 
@@ -10859,7 +10860,7 @@ namespace
             }
 
             observation.Setup = ProcessCidSetup::Ready;
-            while (observation.Count < ProcessCidObservation::Limit)
+            while (observation.CanBegin(retryStopped))
             {
                 auto& attempt = observation.Begin();
                 result->Processes.clear();
@@ -24655,7 +24656,8 @@ bool EnumerateCidProcessIds(
     std::vector<uint32_t>* processIds,
     std::wstring* warning,
     bool* complete,
-    ProcessCidObservation* observation)
+    ProcessCidObservation* observation,
+    const std::function<bool()>& retryStopped)
 {
     bool ok = false;
     if (observation)
@@ -24711,7 +24713,8 @@ bool EnumerateCidProcessIds(
             static_cast<uint32_t>(dtbField.Offset),
             userDtbOffset,
             4,
-            &direct);
+            &direct,
+            retryStopped);
         if (observation)
         {
             *observation = direct.Observation;

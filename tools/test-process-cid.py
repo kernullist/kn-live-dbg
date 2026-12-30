@@ -24,6 +24,9 @@ CASES = [
     ("ready", ("complete",), "source_changed"),
     ("ready", ("entry_check_unavailable",), "call_limit"),
     ("ready", ("complete",), ""),
+    *(("ready", attempts, reason)
+      for reason in ("call_limit", "byte_limit", "cancelled", "deadline", "source_changed", "receipt_limit")
+      for attempts in (("entry_check_unavailable",), ("snapshot_changed", "process_identity"))),
 ]
 
 
@@ -140,15 +143,15 @@ def coverage(records):
         row["cid_attempts"][key].update(requests=1, requested_bytes=1, failed=1)
     ledger.add(dict(collectors=[{}, {}, {}, row]), extra, dict(stopped="cancelled"), 0)
     batches = dict(batch_rows=16, incomplete_sources=dict(cid_table=14),
-                   collectors=dict(cid=dict(observed=11, published=8, withheld=3)))
-    result = ledger.finish(batches, dict(operations=21, matched=True))
+                   collectors=dict(cid=dict(observed=23, published=8, withheld=15)))
+    result = ledger.finish(batches, dict(operations=33, matched=True))
     same([result[k] for k in ("no_inventory", "not_called", "complete", "partial", "failed", "stopped",
                               "uncharged_requests", "recovered", "matched", "passed")],
-         [1, 1, 2, 3, 11, 3, 1, 1, True, False], "CID across all process attempts")
+         [1, 1, 2, 3, 11, 15, 1, 1, True, False], "CID across all process attempts")
     same(result["known_transports"], result["requests"] - 1, "summary transports")
     same([result[k] for k in ("recorded_not_invoked", "refused_without_record", "uncharged_bytes")],
          [1, 0, 1], "single cancelled receipt")
-    print("Simulated CID coverage passed across 21 operations and 16 batches")
+    print("Simulated CID coverage passed across 33 operations and 16 batches")
 
     # Model one invoked failure, one local denial, then two refusals.
     # Groups are serialized in outcome order, independent of admission IDs.

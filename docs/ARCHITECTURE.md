@@ -3811,6 +3811,17 @@ recheck removes the provisional item and ends classification at that entry.
 The final check retains its own failure even when all visited entries were
 classified. A successful retry does not erase the failed attempts.
 
+For the cross-view inventory, recheck the existing supplementary
+stop before beginning a second or third attempt. Latch the reason
+on the same collector receipt used at publication. A stop preserves
+the last attempt and any observed count. Neither a new attempt nor
+a new reader request is charged for the skipped retry. The final
+publication check withholds those observations even if the signal
+was transient. Ordinary incomplete attempts may still retry within
+the same budget. Calls without the cross-view stop callback retain
+the original attempt limit. This check cannot interrupt an in-flight
+read or remove earlier refusals from the ledger.
+
 Only the last attempt can supply discovery hints. Classification counts
 include the System process when present. The published PID set excludes
 it and is withheld on a scan stop. These [progress records](COMMAND_REFERENCE.md#process-inventory-queries)

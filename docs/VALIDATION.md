@@ -40537,3 +40537,96 @@ all 16 four-batch completion patterns at two cutoffs, missing
 breakdowns and missing batches. The default process verification
 passed 455 policy and 1,552 scheduler checks and 1,253 simulated
 batches in 27 sessions. All 186 public content tests passed.
+
+## CID retry stops on 2026-12-30
+
+**Prior local recordings.** Rechecked the twelve closed recordings
+in the [initial wait analysis](#initial-wait-outcomes-on-2026-12-30).
+The 176 operations included 156 complete and five partial CID
+publications, eight stops after entry, two stops before inventory
+and five before the CID call. Of 201 attempts, 36 were retries.
+Eighteen operations recovered after a retry. Of 10,628,711 reader
+requests, 10,628,695 were charged. The 46 failures included 30
+invoked failures, eight local receipts and eight later requests
+without receipts.
+
+Two [fixed](#concurrent-1025-child-roster-on-2026-12-30) operations
+and one [changing](#concurrent-replacement-trials-on-2026-12-30)
+operation reached the supplementary call limit. A fourth operation
+in the changing run hit the scan deadline. In each case the next
+attempt reported `anchor_unavailable` with two failed requests for
+a combined 520 bytes. These eight requests caused no additional
+device calls. They remain in those recordings.
+
+**Implementation and simulation.** The collector now checks the
+[latched stop](ARCHITECTURE.md#cid-collection-attempts) before each
+retry. A one-shot signal following the first or second attempt
+blocked the offered success for a call limit, byte limit, cancellation,
+deadline, source change and receipt limit. All twelve preserved
+their last outcome and the observed count, with no publication.
+The no-stop control still recovered. Reaching the third attempt
+did not cause another stop poll at the retry boundary.
+The default suite checked 31 paired summaries and details, rejected
+1,830 changes and kept the unknown enum case separate. The independent
+supplementary ledger matched 33 simulated operations, including 16
+returned batches. The remaining process checks, including 455 policy
+and 1,552 scheduler checks, and the 186 public content tests passed.
+
+**Controller verification.** A system SDK lookup failed for 26100.
+An attempted 22621 build could not compile the ETL and WHEA sources.
+Used the existing local 10.0.26100.6584 package imports for the
+10.0.26100.0 target, VS 2022 MSVC 14.44 and Release x64. No project
+retargeting or driver rebuild. All 209 objects and the controller
+linked. Warnings C4244, C4456, C4457 and C4744 remained outside the
+edited paths. C4744 reported inconsistent alignment for
+`KmonHuntIndex::NextQueryEpoch` across translation units.
+The first trace precheck failed. A separate query and the repeated
+precheck returned zero with no matching CLR session. The new
+controller passed `--self-test all`, including 194 image read checks.
+The closed record fixture passed 27,176 checks with all receipts
+across twelve trials. These were controller tests without a driver.
+
+**Device runs.** The existing WDK test driver (SHA-256
+`6aedae1bb6f25d60651b013c3ede04737704789d4c8d7157ade07fcbcc7006c6`)
+matched the expected test signer. TESTSIGNING was active, the VBS
+status was 2 and the signature query returned `UnknownError`.
+The first concurrent replacement run with up to 1,025 children
+started with 8,884–9,046 MiB free. The 4 GiB guard stopped it at
+55,875 ms with 4,033 MiB free. The probe exited 1 without a valid
+report. The driver stopped, its registration was removed and the
+cleanup checks found no remaining owned process or CLR session.
+Do not count that run as evidence of a retry stop.
+
+A trace query before the smaller trial failed with `0x80071068`.
+Repeated the full preconditions including a successful query and
+30 seconds above 8 GiB. Ran the [same 257-child replacement
+protocol](#concurrent-replacement-trials-on-2026-12-30) with the
+new controller objects and the existing driver. The guard recorded
+at least 8,295 MiB free. All 769 owned children exited across the
+ten jobs. The runner verified its trace postcondition, stopped the
+driver and removed the registration. A later query failed with the
+same code. Both an independent query and the subsequent reader
+precheck then returned zero with no matching session. The reason
+for the intermittent query errors remains unknown.
+
+Verified the report, encrypted recording, selected journal and
+snapshot. The recording held 731 events. The two retry recoveries
+took two and three attempts. All three failed attempts ended at
+`object_type` with one invoked failure each. The seven CID
+inventories completed, with 462,318 matched requests for 4,458,095
+bytes, 3,089 published observations and no local refusals. This
+confirms ordinary retries on this build. **No terminal stop occurred
+in the completed run.** Stopping before retry on a live device
+remains unverified.
+
+All 193 continuing children reached their second success by round
+six. All 576 later children reached their first. The selected FIFO
+control passed. The ordinary scan still had eight waiting candidates
+across seven batches. All 56 pairs completed with a 13,594 ms gap
+upper bound, including eight incomplete comparisons and 45–48
+exit-time and zero-thread outcomes. The active-success gap reached
+75,234 ms. All 16 image publications had read files and recipes.
+Full image progress, publication, process budget and phase criteria
+were unmet. Both combined readers exited 3. This was a different
+boot from the prior twelve recordings. No cross-boot identity or
+performance comparison is implied. Gate 0 remains open.

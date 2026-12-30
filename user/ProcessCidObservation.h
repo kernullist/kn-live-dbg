@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 
 // These records describe collector progress only. They contain no slot,
@@ -88,6 +89,13 @@ struct ProcessCidObservation
     ProcessCidReads SetupReads;
     std::array<ProcessCidAttempt, Limit> Attempts{};
     size_t Count = 0;
+
+    bool CanBegin(const std::function<bool()>& retryStopped) const
+    {
+        // The collector owns admission of the first attempt. Do not
+        // discard the last result for a retry after a terminal stop.
+        return Count < Limit && (!Count || !retryStopped || !retryStopped());
+    }
 
     ProcessCidAttempt& Begin()
     {

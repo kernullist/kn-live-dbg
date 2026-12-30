@@ -34,6 +34,14 @@ transports separately from rejected reads. Check the last attempt's
 process count against observed hints after excluding System. Keep
 incomplete inventories and expired runs in the results.
 
+At the [CID retry boundary](VALIDATION.md#cid-retry-stops-on-2026-12-30),
+signal a stop once after one or two attempts. Offer a successful
+next attempt and confirm it does not start. Retain the preceding
+outcome and observed hints with zero publication. Check both
+report views, total requests, the shared admission ledger and
+a normal recovery without a stop. On-device, keep a retry stop
+separate from a failure on the third and final permitted attempt.
+
 For an authorized live run, first verify the local symbol worker in the
 same execution context as the controller. Use owned extra PIDs including
 one repeated live PID and a child whose handle remains open after exit.

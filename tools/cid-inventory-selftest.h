@@ -78,19 +78,35 @@ namespace cid_tests
         }
     }
 
-    void Emit(Setup setup, std::initializer_list<Outcome> outcomes, const wchar_t* before = nullptr, const wchar_t* after = nullptr)
+    void Emit(Setup setup, std::initializer_list<Outcome> outcomes, const wchar_t* before = nullptr,
+        const wchar_t* after = nullptr, size_t stopAfter = 0)
     {
         HiddenProcessReadLog log({}, 9, true);
         Memory memory;
         bool started = false;
+        size_t polls = 0;
+        bool signalled = false;
+        const size_t expected = stopAfter ? stopAfter : outcomes.size();
         auto stop = [&]()
         {
+            if (started && stopAfter)
+            {
+                // Signal once at the retry boundary. Publication must
+                // still withhold the result after the signal disappears.
+                if (polls == stopAfter && !signalled)
+                {
+                    signalled = true;
+                    return after;
+                }
+                return static_cast<const wchar_t*>(nullptr);
+            }
             return started ? after : before;
         };
         const bool published = process_inventory::CollectSupplement(log, ProcessInventoryKind::Cid, stop, [&]()
         {
             started = true;
-            auto& observation = log.Inventories.back().Cid.emplace();
+            auto& receipt = log.Inventories.back();
+            auto& observation = receipt.Cid.emplace();
             observation.Setup = setup;
             ProcessCidReader reader(memory, observation);
             const ProcessInventoryMemory routed(reader);
@@ -113,6 +129,14 @@ namespace cid_tests
             bool complete = false;
             for (const auto outcome : outcomes)
             {
+                if (!observation.CanBegin([&]()
+                {
+                    ++polls;
+                    return process_inventory::Halted(receipt, stop);
+                }))
+                {
+                    break;
+                }
                 auto& attempt = observation.Begin();
                 read(outcome == Outcome::SnapshotUnavailable || outcome == Outcome::SnapshotCheckUnavailable ||
                     outcome == Outcome::EntryCheckUnavailable || outcome == Outcome::FinalCheckUnavailable);
@@ -120,11 +144,22 @@ namespace cid_tests
                 hints = attempt.Counts ? static_cast<size_t>(attempt.Counts->Processes - attempt.Counts->SystemSeen) : 0;
                 complete = outcome == Outcome::Complete;
             }
-            Require(observation.Count == outcomes.size());
+            Require(observation.Count == expected);
+            Require(observation.CanBegin({}) == (expected < ProcessCidObservation::Limit));
+            if (expected == ProcessCidObservation::Limit)
+            {
+                Require(!observation.CanBegin([&]()
+                {
+                    ++polls;
+                    return false;
+                }));
+            }
             return process_inventory::SupplementResult{complete || hints != 0, complete, hints};
         });
         Require(started == !before);
-        Require(memory.Calls == outcomes.size() + ((setup == Setup::Ready || setup == Setup::TypeMetadata) ? 2 : 0));
+        Require(polls == (stopAfter ? stopAfter : (expected ? expected - 1 : 0)));
+        Require(signalled == (stopAfter != 0));
+        Require(memory.Calls == expected + ((setup == Setup::Ready || setup == Setup::TypeMetadata) ? 2 : 0));
         Require(published == (!before && !after && outcomes.size() && *(outcomes.end() - 1) == Outcome::Complete));
         std::wcout << BuildHiddenProcessInventoryJson(log, false) << L"\n"
             << BuildHiddenProcessInventoryJson(log, true) << L"\n";
@@ -150,6 +185,12 @@ namespace cid_tests
         Emit(Setup::Ready, {Outcome::Complete}, nullptr, L"source_changed");
         Emit(Setup::Ready, {Outcome::EntryCheckUnavailable}, nullptr, L"call_limit");
         Emit(Setup::Ready, {Outcome::Complete});
+        for (const auto* reason : {L"call_limit", L"byte_limit", L"cancelled", L"deadline", L"source_changed",
+                 L"receipt_limit"})
+        {
+            Emit(Setup::Ready, {Outcome::EntryCheckUnavailable, Outcome::Complete}, nullptr, reason, 1);
+            Emit(Setup::Ready, {Outcome::SnapshotChanged, Outcome::ProcessIdentity, Outcome::Complete}, nullptr, reason, 2);
+        }
         Emit(static_cast<Setup>(999), {static_cast<Outcome>(999)});
     }
 }
