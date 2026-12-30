@@ -10698,6 +10698,30 @@ them by [decision](ARCHITECTURE.md#outcomes-at-completed-candidate-boundaries).
 deferrals stay outside this partition. Do not use a later run to fill
 missing reasons in an earlier log.
 
+<a id="initial-wait-outcomes"></a>
+
+**Explain original candidates still waiting at shutdown**
+
+Use `--require-outcomes` or `--require-recording` above. Inspect
+`batches.outcomes.initial_waits`. A missing batch, unavailable
+residence history or missing outcome breakdown leaves it null.
+The section can be present for a partial session. Check the
+ordinary status fields and exit code separately.
+
+| Field | Interpretation |
+| --- | --- |
+| `residences` | Original scheduler residences still awaiting their first success at cutoff |
+| `batches` and `slots` | Returned batches and that count times the number of residences |
+| `reasons` | Minimum and maximum positions per non-success reason, including `deferred` and `unpaired` |
+| `guaranteed_pair_batches` | Batches in which every member of this group must have completed both calls |
+| `pair_gap_upper_ms` | Upper bound on time between those completions including the first and final waits, null without a guaranteed batch |
+
+Read each [range](ARCHITECTURE.md#explaining-initial-waits-through-cutoff)
+independently. Endpoints for different reasons need not be possible
+together. Completion can include a terminating process or a failed
+comparison. It cannot clear `--require-initial-revisit` or satisfy a
+successful-visit time limit by itself.
+
 To check the private writer and shutdown with controlled inputs, run
 the following with a current x64 controller. Keep its output private.
 

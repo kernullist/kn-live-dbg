@@ -2,6 +2,7 @@
 
 import argparse
 from array import array
+from collections import Counter
 from contextlib import ExitStack
 import hashlib
 import json
@@ -461,6 +462,83 @@ def check_outcomes(b, value):
     return counts
 
 
+class InitialWaits:
+    """Bound non-success reasons for initial residences still waiting at cutoff."""
+
+    def __init__(self):
+        self.limit = None
+        self.batches = 0
+        self.paired_batches = 0
+        self.anchor = None
+        self.max_interval = 0
+        reasons = ("deferred", "unpaired", *(name for name in OUTCOMES if name not in ACTIVE))
+        self.bounds = {name: (Counter(), Counter()) for name in reasons}
+
+    def add(self, b, a, counts):
+        # A residence in the final initial waiting group was present
+        # without a success in every batch. Exclude this batch's entrants.
+        new_waits = (a["entered"] or 0) - a["succeeded"]
+        waiting = b["waiting_for_first"] - new_waits
+        slots = waiting + b["open_histories"]
+        deferred = b["deferred"] - ((a["entered"] or 0) - a["attempted"])
+        unpaired = b["attempted"] - b["completed_boundaries"] - (a["attempted"] - a["paired"])
+        new_failures = a["paired"] - a["succeeded"]
+        failures = b["completed_boundaries"] - b["timed_successes"] - new_failures
+        require(min(waiting, deferred, unpaired, failures) >= 0 and deferred + unpaired + failures == slots)
+
+        # If only new arrivals missed a pair, every initial waiter
+        # completed one somewhere in this batch. Bound the time from
+        # the earliest previous completion to the latest current one.
+        if self.anchor is None:
+            self.anchor = b["started_ms"]
+        if not deferred and not unpaired:
+            self.paired_batches += 1
+            self.max_interval = max(self.max_interval, b["finished_ms"] - self.anchor)
+            self.anchor = b["started_ms"]
+
+        # Final group size n is known only at cutoff. A reason with
+        # [low, high] possible slots gives max(0, n - (slots - low))
+        # through min(n, high) hits. Keep thresholds below the smallest
+        # waiting count so far. Each is <= 128 or within 128 of that
+        # minimum because only deferrals can exceed the admission cap.
+        if self.limit is None or waiting < self.limit:
+            self.limit = waiting
+            for pair in self.bounds.values():
+                for hist in pair:
+                    for threshold in list(hist):
+                        if threshold >= waiting:
+                            del hist[threshold]
+        self.batches += 1
+        for name, (required, excluded) in self.bounds.items():
+            if name == "deferred":
+                low = high = deferred
+            elif name == "unpaired":
+                low = high = unpaired
+            else:
+                # The completed breakdown does not name the new
+                # failures. They could occupy any of these positions.
+                low = max(0, counts[name] - new_failures)
+                high = min(counts[name], failures)
+            if slots - low < self.limit:
+                required[slots - low] += 1
+            if high < self.limit:
+                excluded[high] += 1
+
+    def finish(self, n, cutoff):
+        require(self.batches and n <= self.limit)
+        total = self.batches * n
+
+        def excess(hist):
+            return sum(max(0, n - k) * v for k, v in hist.items())
+
+        reasons = {name: dict(minimum=excess(lower), maximum=total - excess(upper))
+                   for name, (lower, upper) in self.bounds.items()}
+        covered = self.paired_batches if n else 0
+        bound = max(self.max_interval, cutoff - self.anchor) if covered else None
+        return dict(residences=n, batches=self.batches, slots=total, guaranteed_pair_batches=covered,
+                    pair_gap_upper_ms=bound, reasons=reasons)
+
+
 class BatchCheck:
     """Rebuild session totals in file order, holding only the previous queue."""
 
@@ -469,7 +547,9 @@ class BatchCheck:
         self.previous = self.start = None
         self.broken = False
         self.require_outcomes = require_outcomes
-        self.outcomes = dict(rows=0, missing=0, boundaries=0, completed=dict.fromkeys(OUTCOMES, 0), passed=False)
+        self.waits = InitialWaits()
+        self.outcomes = dict(rows=0, missing=0, boundaries=0, completed=dict.fromkeys(OUTCOMES, 0),
+                             initial_waits=None, passed=False)
         self.result = dict(status="missing", passed=False, batch_rows=0, missing_evidence=0, missing_batches=0, not_run=0,
                            inventory_incomplete=0, incomplete_sources=dict.fromkeys(SOURCES, 0),
                            collectors={k: dict(observed=0, published=0, withheld=0, stops={}) for k in COLLECTORS},
@@ -532,6 +612,7 @@ class BatchCheck:
             require(all(type(c["complete"]) is bool for c in comparison))
             if not all(c["complete"] for c in comparison):
                 require(counts["incomplete_comparison"] == b["completed_boundaries"])
+            self.waits.add(b, a, counts)
             self.outcomes["rows"] += 1
             self.outcomes["boundaries"] += b["completed_boundaries"]
             for key, n in counts.items():
@@ -601,6 +682,8 @@ class BatchCheck:
         partial = g["status"] != "measured" or r["refused"] or r["epoch_changes"] or any(r["budget_stops"].values())
         r["status"] = "partial" if partial else "measured" if r["candidate_slots"] else "empty"
         r["passed"] = r["status"] == "measured"
+        if outcomes["rows"] == g["batch"]:
+            outcomes["initial_waits"] = self.waits.finish(g["initial"]["tail_waiting"]["count"], g["cutoff_ms"])
         outcomes["passed"] = (r["passed"] and outcomes["rows"] == g["batch"] and outcomes["boundaries"] > 0
                               and not outcomes["completed"]["unclassified"])
         return r

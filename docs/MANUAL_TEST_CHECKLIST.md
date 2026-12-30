@@ -441,6 +441,14 @@ flag. Keep a separate control that moves one termination to another
 termination reason without changing either total. Check the original
 file digest and source evidence for that case.
 
+Check [initial waits](COMMAND_REFERENCE.md#initial-wait-outcomes)
+against known membership in a small fixture. Move a missed pair
+between a continuing member and a new arrival. Only the latter can
+leave every continuing pair guaranteed. Test tied intervals and
+a long final wait. Remove a batch or a breakdown and require null
+bounds. Keep the [observed active gap](VALIDATION.md#initial-wait-outcomes-on-2026-12-30)
+when every pair completes with a terminating outcome.
+
 - Run `tools/analyze-record-events.py --exe $exe --require-complete --require-candidate-sessions`.
   Replay the original private fixture with `tools/test-record-events.py --input`.
   Require two suppressed read rows, a final pipeline row and a single

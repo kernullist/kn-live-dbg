@@ -4586,6 +4586,44 @@ active. Even a matching sum cannot distinguish every reassignment
 between [non-success reasons](VALIDATION.md#candidate-boundary-outcomes-on-2026-12-29).
 Each residence keeps its wait and its place in the time denominator.
 
+### Explaining initial waits through cutoff
+
+The [closed recording reader](COMMAND_REFERENCE.md#initial-wait-outcomes)
+uses `initial.tail_waiting.count` for the number `n` of original
+residences still waiting for a first success at cutoff. Each occupied
+one position in every returned batch without a timed success. A
+departure or an invalidated successful lifetime cannot join this
+group again. A PID without a prior successful identity remains a
+scheduler residence. The counts do not establish process identity
+or continuous liveness.
+
+For each measured batch, subtract new arrivals from deferrals,
+attempts without a completed pair and completed pairs without a
+timed success. Reject negative residuals. The remaining positions
+`s` also include older arrivals and open histories. For a specific
+completed reason with count `c`, up to the number of new failed
+pairs may belong to arrivals. Its remaining count is at least
+`max(0, c - new_failed_pairs)` and at most
+`min(c, remaining_failed_pairs)`. For deferrals and unpaired
+attempts both endpoints equal the known residual.
+
+Given endpoints `low` and `high`, the original waiting group accounts
+for at least `max(0, n - (s - low))` and at most `min(n, high)`
+positions in that batch. Sum each reason separately. Before shutdown
+the smallest continuing wait count so far bounds `n`. The reader
+retains only thresholds below that minimum. A threshold either
+fits the 128 admission limit or lies within 128 of the minimum
+because only deferrals can exceed the limit. Storage stays bounded
+as the number of batches increases.
+
+If no continuing position was deferred or left unpaired, every
+member of the group completed a pair during the batch. Bound gaps
+between those completions from the previous such batch's start to
+the next one's finish. Include the first wait from session start and
+the tail from the last such start through cutoff. A skipped scan
+adds elapsed time and supplies no pair. [Device replays](VALIDATION.md#initial-wait-outcomes-on-2026-12-30)
+report these bounds beside the separate gaps between active successes.
+
 ### Recording candidate sessions through shutdown
 
 `KernelMonitor::RecordProcessCoverage` publishes the read coverage

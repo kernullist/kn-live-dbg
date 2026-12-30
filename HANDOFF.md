@@ -1,5 +1,20 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P01/P16 · 일반 후보의 첫 성공 대기 사유
+
+`4ad07e4b`에서 이어갔다. [기록별 결과](docs/VALIDATION.md#initial-wait-outcomes-on-2026-12-30), [판독 방법](docs/COMMAND_REFERENCE.md#initial-wait-outcomes)과 [계산 방식](docs/ARCHITECTURE.md#explaining-initial-waits-through-cutoff)을 참조한다.
+
+- **기존 실제 장치 기록** 12개, 이벤트 22,438건을 다시 검증했다. 각 기록의 초기 대기 후보 18개에 대해 164개 배치 중 162개에서 전원이 두 호출을 완료했다. 보류 14회, 비교 미완료 18회, 종료 시각과 스레드 수 0이 함께 관측된 경우 2,917~2,920회, 신원 확인 불가 0~3회다. 새 장치 세션은 열지 않았다.
+- **미충족**인 활성 첫 성공과 재방문 기준은 그대로다. 두 호출 완료 사이의 공백 상한은 14,704~43,468ms지만 활성 성공 기준 공백은 78,735~364,312ms다. 12건 모두 종합 종료 코드 3이다. 세션 간 동일 프로세스 여부나 개별 사유는 확정할 수 없다.
+- **모의·회귀**는 소규모 배정 7,578가지, 모집단 변화 2,048회, 누락·모순·시간 경계와 기본 검증을 통과했다. 실제 기록의 배정 가능성 7,604가지를 별도로 열거해 대조했다.
+
+### 재개 순서
+
+1. CID 수집이 멈춘 위치와 한도·재시도·부분 게시를 실제 기록에서 대조한다. 수집이 중단된 시점과 후보 판정 결과를 구분하고 첫 성공 분모는 유지한다.
+2. 이미지 참조 보존과 대형 순회 예산, 실제 연결 교체, 100 MiB 자연 교체·슬롯 재사용 및 ASan 초기화 실패를 확인한다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 운영·독립 평가를 이어간다. Gate 0은 진행 중이다.
+
+
 ## 2026-12-30 · Gate 0 P01/P16 · 교체 집합과 일반 KMON 동시 시험
 
 `c2e4ffc6`에서 이어갔다. [실제 장치 결과](docs/VALIDATION.md#concurrent-replacement-trials-on-2026-12-30), [실행 방법](docs/COMMAND_REFERENCE.md#concurrent-owned-replacements)과 [겹침 계산](docs/ARCHITECTURE.md#concurrent-replacement-trials)을 참조한다.

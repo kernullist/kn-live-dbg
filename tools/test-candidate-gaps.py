@@ -5,7 +5,7 @@ from collections import defaultdict
 from copy import deepcopy
 import hashlib
 import io
-from itertools import combinations
+from itertools import combinations, combinations_with_replacement, product
 import json
 from pathlib import Path
 import runpy
@@ -488,6 +488,103 @@ def read_row(seq, parts):
     return dict(seq=seq, kind="coverage.process_reads", evidence={k: json.dumps(v) for k, v in parts.items()})
 
 
+def check_initial_waits():
+    # Enumerate labelled histories, then discard membership and compare
+    # the smallest and largest counts still possible for each reason.
+    names = ("deferred", "unpaired", "exit_and_zero_threads", "identity_unavailable", "reconciled")
+    checked = 0
+    for size in range(1, 6):
+        for outcomes in combinations_with_replacement(names, size):
+            counts = {k: outcomes.count(k) for k in API["OUTCOMES"]}
+            completed = sum(counts.values())
+            b = dict(started_ms=0, finished_ms=1, waiting_for_first=size - counts["reconciled"], open_histories=0,
+                     deferred=outcomes.count("deferred"), attempted=size - outcomes.count("deferred"),
+                     completed_boundaries=completed, timed_successes=counts["reconciled"])
+            possible = defaultdict(set)
+            for labels in product(range(3), repeat=size):
+                # 0 other, 1 arrived this batch, 2 an original still waiting.
+                group = [v for mark, v in zip(labels, outcomes) if mark == 2]
+                if "reconciled" in group:
+                    continue
+                new = [v for mark, v in zip(labels, outcomes) if mark == 1]
+                attempted = len(new) - new.count("deferred")
+                key = (len(new), attempted, attempted - new.count("unpaired"), new.count("reconciled"), len(group))
+                possible[key].add(tuple(group.count(k) for k in names[:-1]))
+            for (entered, attempts, pairs, active, waiting), variants in possible.items():
+                check = API["InitialWaits"]()
+                check.add(b, dict(entered=entered, attempted=attempts, paired=pairs, succeeded=active), counts)
+                result = check.finish(waiting, 3)
+                guaranteed = waiting > 0 and all(v[0] + v[1] == 0 for v in variants)
+                same(result["guaranteed_pair_batches"], int(guaranteed))
+                same(result["pair_gap_upper_ms"], 3 if guaranteed else None)
+                for i, k in enumerate(names[:-1]):
+                    values = [v[i] for v in variants]
+                    same(result["reasons"][k], dict(minimum=min(values), maximum=max(values)))
+                checked += 1
+
+    # Make the first group much larger than the admission limit, vary
+    # the open histories and let the upper bound shrink over time.
+    check = API["InitialWaits"]()
+    empty = dict(entered=0, attempted=0, paired=0, succeeded=0)
+    populations = []
+    for i in range(2048):
+        waiting, opened, pairs = 2304 - i, i % 11, i % 129
+        b = dict(started_ms=i, finished_ms=i, waiting_for_first=waiting, open_histories=opened, deferred=waiting + opened - 128,
+                 attempted=128, completed_boundaries=pairs, timed_successes=0)
+        counts = dict.fromkeys(API["OUTCOMES"], 0)
+        counts["zero_threads"] = pairs
+        check.add(b, empty, counts)
+        populations.append((waiting + opened, pairs))
+    for n in (0, 1, 127, 128, 129, 256, 257):
+        r = check.finish(n, 2048)
+        assert not r["guaranteed_pair_batches"] and r["pair_gap_upper_ms"] is None
+        assert r["slots"] == len(populations) * n
+        for key, count in (("zero_threads", lambda total, p: p), ("unpaired", lambda total, p: 128 - p),
+                           ("deferred", lambda total, p: total - 128)):
+            lo = sum(max(0, n - total + count(total, p)) for total, p in populations)
+            hi = sum(min(n, count(total, p)) for total, p in populations)
+            same(r["reasons"][key], dict(minimum=lo, maximum=hi))
+    assert all(len(hist) <= 257 for pair in check.bounds.values() for hist in pair)
+    reject(lambda: check.finish(258, 2048))
+    # Locally ordered arrival totals can still exceed the corresponding
+    # deferred, unpaired or failed portion of the entire batch.
+    for attempted, paired in ((0, 0), (2, 0), (2, 2)):
+        arrival = dict(entered=2, attempted=attempted, paired=paired, succeeded=0)
+        batch = dict(started_ms=0, finished_ms=1, waiting_for_first=3, open_histories=0, deferred=1, attempted=3,
+                     completed_boundaries=2, timed_successes=1)
+        counts = dict.fromkeys(API["OUTCOMES"], 0)
+        counts.update(reconciled=1, exit_time=1)
+        reject(lambda: API["InitialWaits"]().add(batch, arrival, counts))
+    print(f"Initial waiting bounds matched {checked} aggregate cases and 2048 changing populations")
+
+
+def check_pair_intervals():
+    # One continuing waiter. Enumerate every possible completion tick
+    # for covered batches, including the clock endpoints and cutoff.
+    windows = [(10, 10), (10, 12), (18, 19), (20, 23)]
+    for mask in range(1 << len(windows)):
+        check = API["InitialWaits"]()
+        intervals = []
+        for i, (start, end) in enumerate(windows):
+            paired = int(bool(mask & (1 << i)))
+            if paired:
+                intervals.append(range(start, end + 1))
+            arrivals = int(i > 0)
+            b = dict(started_ms=start, finished_ms=end, waiting_for_first=1 + arrivals, open_histories=0, deferred=arrivals,
+                     attempted=1, completed_boundaries=paired, timed_successes=0)
+            new = dict(entered=arrivals or None, attempted=0, paired=0, succeeded=0)
+            counts = dict.fromkeys(API["OUTCOMES"], 0)
+            counts["exit_time"] = paired
+            check.add(b, new, counts)
+        for cutoff in (23, 50):
+            longest = None
+            if intervals:
+                possibilities = [(10, *ticks, cutoff) for ticks in product(*intervals)]
+                longest = max(b - a for ticks in possibilities for a, b in zip(ticks, ticks[1:]))
+            r = check.finish(1, cutoff)
+            same((r["guaranteed_pair_batches"], r["pair_gap_upper_ms"]), (len(intervals), longest))
+
+
 def check_batches(cases):
     total = 0
     for case in cases:
@@ -509,6 +606,12 @@ def check_batches(cases):
             completed = sum(r["batch"]["completed_boundaries"] for r in rows)
             same(outcomes["boundaries"], completed)
             same(outcomes["passed"], expected == "measured" and completed > 0)
+            waits = outcomes["initial_waits"]
+            same(waits["residences"], g["initial"]["tail_waiting"]["count"])
+            same(waits["batches"], len(rows))
+            same(waits["slots"], waits["residences"] * len(rows))
+            assert sum(v["minimum"] for v in waits["reasons"].values()) <= waits["slots"]
+            assert sum(v["maximum"] for v in waits["reasons"].values()) >= waits["slots"]
             same(result["candidate_slots"], sum(r["batch"]["candidates"] for r in rows))
             same(result["inventory_incomplete"], g["incomplete"])
             same(result["incomplete_sources"]["cid_table"], g["incomplete"])
@@ -1701,6 +1804,7 @@ def cli(steady, churn, failed, controls, distribution):
             shortened = b"".join(events[:i] + events[i + 1:])
             missing = run(shortened, 3, batches=True)["batches"]
             same((missing["status"], missing["missing_batches"], missing["candidate_ms"]), ("missing", 1, None))
+            assert missing["outcomes"]["initial_waits"] is None
         older = encode_row(2, {}) + events[-1]
         same(run(older, 3, batches=True)["batches"]["missing_evidence"], 1)
         for bad in (events[0] + full, events[1] + events[0] + b"".join(events[2:]), full + events[0],
@@ -1741,7 +1845,9 @@ def cli(steady, churn, failed, controls, distribution):
             del bad[k]
             if k == "candidate_outcomes_json":
                 assert run(replace(bad), 0, batches=True)["batches"]["passed"]
-                same(run(replace(bad), 3, outcomes=True)["batches"]["outcomes"]["missing"], 1)
+                missing = run(replace(bad), 3, outcomes=True)["batches"]["outcomes"]
+                same(missing["missing"], 1)
+                assert missing["initial_waits"] is None
                 continue
             run(replace(bad), 3 if k == "candidate_batch_json" else 1, batches=True)
         for key, value in (("batch", 1), ("status", "source_changed"), ("source_epoch", True), ("schema", "")):
@@ -1942,6 +2048,8 @@ def main():
         history(case, returning=True)
     examples(payload["examples"])
     decision_controls(payload["decisions"])
+    check_initial_waits()
+    check_pair_intervals()
     check_batches(series + healthy + returning + payload["examples"] + payload["distribution"])
     check_residence_times()
     corruptions(series[-1])

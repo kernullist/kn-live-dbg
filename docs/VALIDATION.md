@@ -40485,3 +40485,55 @@ trials without changing their verdicts. The default process run
 passed 455 policy and 1,552 scheduler checks, 1,253 simulated
 batches in 27 sessions and 1,001 overlap cases. The 186 public
 content tests passed.
+
+## Initial wait outcomes on 2026-12-30
+
+**Existing local device recordings.** Replayed twelve closed
+recordings with their saved SHA-256 values, covering 22,438 events.
+No new device session was opened. All twelve had 18 original
+scheduler residences still waiting for a first success at cutoff.
+The [new breakdown](COMMAND_REFERENCE.md#initial-wait-outcomes)
+uses the ordinary worker only. Repeated appearances across sessions
+cannot establish distinct process counts.
+
+| Trial | Guaranteed pair batches / returned | Skipped | Pair gap upper ms | Active gap ms | Exit and zero threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [First probe](#scan-phase-overlap-on-2026-12-30) | 12 / 12 | 1 | 34,875 | 171,015 | 215–216 |
+| Second probe | 16 / 16 | 1 | 43,468 | 227,203 | 269–270 |
+| Full rotation | 27 / 27 | 2 | 29,109 | 364,312 | 486 |
+| Bounded return | 18 / 18 | 2 | 27,875 | 238,688 | 324 |
+| Epoch correction | 15 / 15 | 2 | 30,391 | 215,844 | 270 |
+| [Fixed 24](#owned-visits-during-background-scans-on-2026-12-30) | 6 / 7 | 0 | 26,469 | 78,984 | 121 |
+| [Fixed 257](#concurrent-257-child-roster-on-2026-12-30) | 7 / 7 | 0 | 14,704 | 78,735 | 125–126 |
+| [Fixed 1,025](#concurrent-1025-child-roster-on-2026-12-30) | 9 / 10 | 0 | 26,500 | 124,734 | 171 |
+| [Drop accounting](#image-read-drop-stages-on-2026-12-30) | 18 / 18 | 2 | 29,656 | 264,703 | 324 |
+| [Range limit](#recorded-image-range-limit-on-2026-12-30) | 18 / 18 | 1 | 27,625 | 236,563 | 324 |
+| [Changing 257](#concurrent-replacement-trials-on-2026-12-30) | 7 / 7 | 0 | 14,719 | 80,094 | 126 |
+| Changing 1,025 | 9 / 9 | 1 | 28,484 | 124,485 | 162 |
+
+Of 2,952 positions in 164 returned batches, 14 were deferred
+(five in the 24-child trial and nine in the fixed 1,025-child
+trial). The second probe had 18 incomplete comparisons. The
+remaining 2,920 positions included 2,917–2,920 with both an exit
+time and zero threads across the two samples, and zero to three
+unavailable identities. The reader cannot identify which member
+had a specific outcome. No attempted pair was left unfinished
+in this group. Twelve skipped scans contribute time only.
+
+An independent enumeration checked 7,604 possible choices of
+positions across the returned batches against the [streaming
+bounds](ARCHITECTURE.md#explaining-initial-waits-through-cutoff).
+Recomputed the time bounds from batch endpoints and cutoff.
+Every continuing waiter completed a pair in at least six batches
+per session. All twelve combined recording, schedule, CID, image,
+60,000 ms gap and initial revisit checks returned 3. The observed
+pairs do not establish a successful active visit or complete
+discovery. Gate 0 remains open.
+
+**Simulation and review.** Enumerated labeled memberships up to
+five candidates and matched 7,578 aggregate cases. Checked shrinking
+wait counts over 2,048 batches, three impossible arrival partitions,
+all 16 four-batch completion patterns at two cutoffs, missing
+breakdowns and missing batches. The default process verification
+passed 455 policy and 1,552 scheduler checks and 1,253 simulated
+batches in 27 sessions. All 186 public content tests passed.
