@@ -445,24 +445,17 @@ private:
 
 // A full source walk can keep its cheap anomaly checks while rotating the
 // expensive code-reference work. Backpressure never advances past unqueued work.
-class KmonReferenceWindow
+class KmonReferenceProgress
 {
 public:
-    KmonReferenceWindow(size_t& cursor, size_t budget) : Cursor(cursor), Start(cursor), Next(cursor), Budget(budget) {}
-    ~KmonReferenceWindow()
+    KmonReferenceProgress(size_t cursor, size_t budget) : Start(cursor), Next(cursor), Budget(budget)
     {
-        if (!Cancelled)
-        {
-            Cursor = Next >= Seen ? 0 : Next;
-        }
     }
-    // An interrupted prefix cannot establish the length of the source.
-    void Cancel() noexcept
+    // Only a finished traversal establishes the length of the source.
+    size_t CompletedCursor() const noexcept
     {
-        Cancelled = true;
+        return Next >= Seen ? 0 : Next;
     }
-    KmonReferenceWindow(const KmonReferenceWindow&) = delete;
-    KmonReferenceWindow& operator=(const KmonReferenceWindow&) = delete;
     bool Select(bool available)
     {
         const size_t index = Seen++;
@@ -481,13 +474,40 @@ public:
         return true;
     }
 private:
-    size_t& Cursor;
     size_t Start;
     size_t Next;
     size_t Budget;
     size_t Seen = 0;
     size_t Accepted = 0;
     bool Blocked = false;
+};
+
+class KmonReferenceWindow
+{
+public:
+    KmonReferenceWindow(size_t& cursor, size_t budget) : Cursor(cursor), Progress(cursor, budget)
+    {
+    }
+    ~KmonReferenceWindow()
+    {
+        if (!Cancelled)
+        {
+            Cursor = Progress.CompletedCursor();
+        }
+    }
+    void Cancel() noexcept
+    {
+        Cancelled = true;
+    }
+    KmonReferenceWindow(const KmonReferenceWindow&) = delete;
+    KmonReferenceWindow& operator=(const KmonReferenceWindow&) = delete;
+    bool Select(bool available)
+    {
+        return Progress.Select(available);
+    }
+private:
+    size_t& Cursor;
+    KmonReferenceProgress Progress;
     bool Cancelled = false;
 };
 
@@ -552,6 +572,30 @@ inline bool KmonWorkQueueSelfTest()
     {
         KmonReferenceWindow window(cursor, 3);
         for (size_t i = 0; i < 2; ++i) { ok = ok && !window.Select(true); }
+    }
+    // Splitting one logical window must not multiply the budget, lose
+    // the first blocked slot or commit an interrupted prefix.
+    for (size_t block : {size_t{0}, size_t{11}, size_t{66}, size_t{95}})
+    {
+        size_t saved = 3;
+        KmonReferenceProgress progress(saved, 64);
+        size_t selectedCount = 0;
+        for (size_t section = 0; section < 7; ++section)
+        {
+            auto resumed = progress;
+            for (size_t offset = 0; offset < 12; ++offset)
+            {
+                const size_t row = section * 12 + offset;
+                const bool chosen = resumed.Select(row != block);
+                const bool expected = row >= 3 && row < 67 && (block < 3 || row < block);
+                ok = ok && chosen == expected;
+                selectedCount += chosen ? 1 : 0;
+            }
+            progress = resumed;
+            ok = ok && saved == 3;
+        }
+        saved = progress.CompletedCursor();
+        ok = ok && saved == selectedCount + 3 && selectedCount <= 64;
     }
     return ok && cursor == 0; // A shrinking source cannot strand its cursor.
 }

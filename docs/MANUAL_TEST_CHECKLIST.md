@@ -418,6 +418,17 @@ file digest and source evidence for that case.
   analysis as well as inside one section. Inject an indivisible delay,
   loss of binding, exceptions and stop. Confirm the next session starts
   at zero and the page phase following a completed pass can still run.
+- For [callback continuations](ARCHITECTURE.md#callback-discovery-across-turns)
+  replay the measured section durations and a single 25 s stall.
+  Check the next mapper phase, position at final drain and that
+  the original 64 reference selections span the entire pass.
+  Test loss of binding, a different observation epoch, stop,
+  exceptions and a full queue. Check that a new session starts
+  at the first surface. On the device keep the same process period
+  and age limit, count callback returns separately from continuations
+  and record incomplete walks and expired targets. Compare each
+  process wait with the available phase timestamps. Report any
+  periods without enough timing data for attribution.
 - For [driver pass timing](COMMAND_REFERENCE.md#candidate-discovery-timing)
   keep the 5 s delay and 10 s age limit. Allow time for initialization
   and teardown outside the active window. Compare a longer run before

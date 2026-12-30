@@ -561,7 +561,11 @@ private:
     // NtQuerySystemInformation reports (the PsLoadedModuleList view).
     void ScanModuleInventory();
     void ScanOrphanMappedPages();
-    void ScanHookCallbacks();
+    KmonDiscoveryDispatch ScanHookCallbacks();
+    bool BeginCallbackPass(uint64_t epoch);
+    const wchar_t* ScanHookSurface(KmonCallbackSection section, DeviceClient& device, SymbolEngine& symbols);
+    bool CollectCallbackTargets(uint64_t now, std::vector<KernelCallbackRecord>& targets);
+    bool FinishHookCallbacks();
     void ScanCallbackLifecycleSurfaces();
     void RememberExecutionCallbacks(const std::wstring& surface, const std::vector<KernelCallbackRecord>& records);
     void CompareEvidenceSurface(const std::wstring& surface, const std::map<std::wstring, std::wstring>& state,
@@ -1400,6 +1404,19 @@ private:
     uint64_t NextPlatformEvidenceTickMs = 0;
     uint64_t CfgDataPtrInventoryIdentity = 0;
     uint64_t CfgDataPtrNextBuildTickMs = 0;
+    struct CallbackCycle
+    {
+        KmonReferenceProgress References{0, 64};
+        uint64_t Epoch = 0;
+        bool Succeeded = false;
+        bool Incomplete = false;
+        bool Current(uint64_t epoch) const noexcept
+        {
+            return Epoch != 0 && Epoch == epoch;
+        }
+    };
+    size_t CallbackReferenceCursor = 0;
+    CallbackCycle CallbackPass;
     std::map<std::wstring, std::pair<uint64_t, std::vector<KernelCallbackRecord>>> ExecutionCallbackCache;
     std::map<std::wstring, std::map<std::wstring, std::wstring>> EvidenceSurfaceBaselines;
     // (Root, region start) -> (last probed target address, last use tick). WatchMutex.

@@ -895,6 +895,68 @@ def driver_controls(check, schedule, histogram, expected, due, dispatch, previou
     del schedule["last_driver_pass"]
 
 
+def callback_controls(check, schedule, histogram, expected, begin):
+    schedule["callback_next_section"] = "0"
+    reject(check)
+    mapper = dict(group="mapper", cycle_active=True, started_cycles="1", returned_cycles="0",
+                  faulted_cycles="0", next_phase="hook_callbacks", remaining_phases="6",
+                  pending_since_ms=str(begin - 3))
+    callback = dict(phase="hook_callbacks", attempts="0", returned="0", continued="0", faults="0",
+                    cancelled="0", last_attempt_ms=None, last_return_ms=None, service=histogram([]),
+                    continued_service=histogram([]), failed_service=histogram([]), cancelled_service=histogram([]))
+    schedule["groups"].append(mapper)
+    schedule["phases"].append(callback)
+    same(check(), expected)
+    callback.update(attempts="1", continued="1", last_attempt_ms=str(begin - 2), continued_service=histogram([1]))
+    assert not check()["matched"]
+    del schedule["callback_next_section"]
+    assert not check()["matched"]
+    for position in ("1", "6", "7"):
+        schedule["callback_next_section"] = position
+        same(check(), expected)
+    for position in (0, None, True, "00", "-1", "8"):
+        schedule["callback_next_section"] = position
+        reject(check)
+    schedule["callback_next_section"] = "3"
+    for row, key, change in (
+        (mapper, "cycle_active", False), (mapper, "remaining_phases", "5"),
+        (mapper, "started_cycles", "2"), (mapper, "next_phase", "driver_tamper"),
+        (mapper, "pending_since_ms", str(begin)), (callback, "last_return_ms", "1"),
+        (callback, "attempts", "2"), (callback["continued_service"], "samples", "0"),
+        (callback["continued_service"], "max_ms", "0"), (callback["continued_service"], "p95_upper_ms", "2"),
+        (callback["service"], "max_ms", "1"),
+    ):
+        original = row[key]
+        row[key] = change
+        assert not check()["matched"]
+        row[key] = original
+    callback.update(continued="0", continued_service=histogram([]), cancelled="1", cancelled_service=histogram([1]))
+    same(check(), expected)
+    callback.update(attempts="4", cancelled="0", cancelled_service=histogram([]), continued="4",
+                    continued_service=histogram([1] * 4))
+    assert not check()["matched"]
+    callback.update(attempts="2", continued="1", continued_service=histogram([1]), cancelled="1",
+                    cancelled_service=histogram([1]))
+    same(check(), expected)
+    callback.update(cancelled="0", cancelled_service=histogram([]), faults="1", failed_service=histogram([1]))
+    assert not check()["matched"]
+    mapper.update(next_phase="callback_lifecycle", remaining_phases="5")
+    assert not check()["matched"]
+    schedule["callback_next_section"] = "0"
+    same(check(), expected)
+    callback.update(faults="0", failed_service=histogram([]), returned="1", service=histogram([1]),
+                    last_return_ms=str(begin - 1))
+    mapper.update(cycle_active=False, next_phase="mapper_remnants", remaining_phases="12",
+                  returned_cycles="1", pending_since_ms=None)
+    same(check(), expected)
+    for end in (begin, begin + 1, (1 << 64) - 1):
+        callback["last_return_ms"] = str(end)
+        assert not check()["matched"]
+    schedule["groups"].pop()
+    schedule["phases"].pop()
+    del schedule["callback_next_section"]
+
+
 def schedule_controls(run, case, end, skipped):
     # Independent model with a nonzero queue delay and a variable interval
     # between the last budget sample and the discovery callback's return.
@@ -1045,9 +1107,13 @@ def schedule_controls(run, case, end, skipped):
     schedule["groups"].pop()
     schedule["phases"].pop()
     del schedule["cpu_next_section"]
+    callback_controls(check, schedule, histogram, expected, begin)
     schedule["policy"] = "persistent_group_and_phase_rotation.v1"
     reject(check)
     del schedule["last_was_hidden"]
+    schedule["callback_next_section"] = "0"
+    reject(check)
+    del schedule["callback_next_section"]
     schedule["cpu_next_section"] = "0"
     reject(check)
     del schedule["cpu_next_section"]

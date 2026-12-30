@@ -3306,7 +3306,47 @@ bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics)
         monitor.NextTypeListScanTickMs == 123 && monitor.DriverTypeListReportAfter == 456 &&
         monitor.Recent(0, false).size() == beforeStop,
         "stopped driver pass leaves the cursor, cadence and prior evidence intact");
+    auto& pass = monitor.CallbackPass;
+    check(!pass.Current(0) && !pass.Current(9), "missing observation epoch cannot bind a callback pass");
+    pass.Epoch = 9;
+    monitor.CallbackReferenceCursor = 17;
+    check(pass.Current(9) && !pass.Current(0) && !pass.Current(10), "callback resume requires the same epoch");
+    check(monitor.ScanHookCallbacks() == KmonDiscoveryDispatch::Cancelled &&
+        monitor.CallbackReferenceCursor == 17 && monitor.HookScans.load() == 0 && pass.Current(9) &&
+        monitor.Recent(0, false).size() == beforeStop, "cancelled callback entry cannot commit a prefix");
+    auto& cache = monitor.ExecutionCallbackCache;
+    KernelCallbackRecord entry;
+    entry.Kind = L"fixture";
+    cache[L"registered:object"] = {1000, {entry}};
+    cache[L"registered:process"] = {999, {entry}};
+    cache[L"registered:thread"] = {61001, {entry}};
+    cache[L"registered:registry"] = {500, {}};
+    cache[L"other"] = {61000, {entry}};
+    std::vector<KernelCallbackRecord> targets;
+    check(!monitor.CollectCallbackTargets(61000, targets) && targets.size() == 2 && cache.size() == 2 &&
+        cache.count(L"registered:object") && cache.count(L"other"),
+        "expiry and clock reversal remove stale callback records without restamping the pass");
+    targets.clear();
+    check(monitor.CollectCallbackTargets(61000, targets) && targets.size() == 2,
+        "the 60 second boundary is inclusive");
+    auto& baselines = monitor.EvidenceSurfaceBaselines;
+    baselines[L"notify_mask"] = {};
+    baselines[L"callback:ob"] = {};
+    baselines[L"callback:registry"] = {};
+    baselines[L"other"] = {};
+    pass.Succeeded = pass.Incomplete = true;
+    check(!monitor.BeginCallbackPass(9) && !pass.Succeeded && !pass.Incomplete && cache.size() == 2 &&
+        baselines.size() == 4 && monitor.CallbackReferenceCursor == 17,
+        "a new pass on the same epoch retains only completed comparison history");
+    check(monitor.BeginCallbackPass(10) && pass.Current(10) && cache.empty() && baselines.size() == 1 &&
+        baselines.count(L"other") && monitor.CallbackReferenceCursor == 0,
+        "a replacement epoch cannot use old callback targets, comparison state or reference positions");
+    monitor.CallbackReferenceCursor = 1;
+    cache[L"registered:thread"] = {61000, {entry}};
+    pass.Incomplete = true;
     monitor.ResetTemporalDetections();
+    check(pass.Epoch == 0 && !pass.Succeeded && !pass.Incomplete && cache.empty() &&
+        monitor.CallbackReferenceCursor == 0, "restart clears the pending callback pass and target history");
     check(!monitor.DiscoveryScheduling.HasRequest(KmonDiscoveryGroup::User) &&
         !monitor.DiscoveryScheduling.HasRequest(KmonDiscoveryGroup::Mapper), "session restart removes prior discovery requests");
     monitor.Device = nullptr; monitor.Symbols = nullptr;

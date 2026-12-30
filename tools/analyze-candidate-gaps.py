@@ -696,6 +696,82 @@ def cpu_cursor_matches(scheduler):
     return phase["cancelled"] != "0" or (cursor != "0" and phase["continued"] != "0")
 
 
+def service_histogram_matches(distribution, samples):
+    empty = Latency().report()
+    if (distribution["samples"] != samples or set(distribution) != set(empty)
+            or not all(map(decimal_count, distribution.values()))):
+        return False
+    if samples == "0":
+        return distribution == empty
+    maximum = int(distribution["max_ms"])
+    upper = int(distribution["p95_upper_ms"])
+    return (upper == (1 << upper.bit_length()) - 1 and upper.bit_length() <= maximum.bit_length()
+            and (int(samples) >= 20 or upper.bit_length() == maximum.bit_length()))
+
+
+def callback_cursor_matches(scheduler, windows, cutoff):
+    """Reconcile the callback position with the idle mapper cycle and phase outcomes."""
+    order = ("mapper_remnants", "pool_images", "unbacked_drivers", "module_inventory",
+             "image_integrity", "driver_tamper", "hook_callbacks", "callback_lifecycle",
+             "platform_evidence", "hook_input", "graphics_dispatch", "graphics_references")
+    groups = [row for row in scheduler["groups"] if row["group"] == "mapper"]
+    phases = [row for row in scheduler["phases"] if row["phase"] == "hook_callbacks"]
+    cursor = scheduler["callback_next_section"]
+    require(decimal_count(cursor) and int(cursor) < 8 and len(groups) == len(phases) == 1)
+    group, phase = groups[0], phases[0]
+    active, next_phase = group["cycle_active"], group["next_phase"]
+    require(type(active) is bool and next_phase in order)
+    position = order.index(next_phase)
+    hook = order.index("hook_callbacks")
+    require(all(decimal_count(group[k]) for k in ("started_cycles", "returned_cycles", "faulted_cycles")))
+    closed = int(group["returned_cycles"]) + int(group["faulted_cycles"])
+    if (int(group["started_cycles"]) != closed + active or (not active and position != 0)
+            or group["remaining_phases"] != str(len(order) - position)):
+        return False
+    require(decimal_count(phase["attempts"]))
+    attempts = int(phase["attempts"])
+    outcomes = (("returned", "service"), ("cancelled", "cancelled_service"),
+                ("continued", "continued_service"), ("faults", "failed_service"))
+    for key, histogram in outcomes:
+        require(decimal_count(phase[key]))
+        if not service_histogram_matches(phase[histogram], phase[key]):
+            return False
+    completed = int(phase["returned"]) + int(phase["faults"])
+    if (completed != closed + (position > hook)
+            or int(phase["continued"]) > completed * 7 + int(cursor)
+            or attempts != completed + int(phase["cancelled"]) + int(phase["continued"])):
+        return False
+    last, returned = phase["last_attempt_ms"], phase["last_return_ms"]
+    if not (decimal_count(last) if attempts else last is None):
+        return False
+    if not (decimal_count(returned) if phase["returned"] != "0" else returned is None):
+        return False
+    if returned is not None:
+        end, start = int(returned), int(last)
+        if end > cutoff or (scheduler["last_was_hidden"] and end > windows[-2]):
+            return False
+        if end > start or attempts == int(phase["returned"]):
+            elapsed = end - start
+            maximum = int(phase["service"]["max_ms"])
+            if (elapsed < 0 or elapsed > maximum or (phase["returned"] == "1" and elapsed != maximum)
+                    or any(end > windows[i + 1] and start < windows[i + 2] for i in range(0, len(windows), 3))):
+                return False
+    if position != hook:
+        return cursor == "0"
+    # The preceding phase can leave the mapper at the first callback
+    # without entering it. Only a nonzero ordinal requires a resumed pass.
+    due = group["pending_since_ms"]
+    if not decimal_count(due):
+        return False
+    if cursor == "0":
+        return (phase["cancelled"] != "0" or last is None or int(last) < int(due)
+                or returned is not None and int(last) <= int(returned) or phase["faults"] != "0")
+    # Stop can arrive during analysis between two sections on the
+    # very first dispatch, before any continuation was requested.
+    return ((phase["continued"] != "0" or phase["cancelled"] != "0") and int(last) >= int(due)
+            and (returned is None or int(returned) <= int(last)))
+
+
 def driver_pass_cost(scheduler, windows, cutoff):
     """Reconcile the last driver callback with its phase and every measured scan."""
     phases = [p for p in scheduler["phases"] if p["phase"] == "unbacked_drivers"]
@@ -709,15 +785,7 @@ def driver_pass_cost(scheduler, windows, cutoff):
     attempts = 0
     for key, timing in outcomes.values():
         distribution = phase[timing]
-        require(decimal_count(phase[key]) and distribution["samples"] == phase[key]
-                and set(distribution) == set(empty) and all(map(decimal_count, distribution.values())))
-        maximum = int(distribution["max_ms"])
-        upper = int(distribution["p95_upper_ms"])
-        require(upper == (1 << upper.bit_length()) - 1 and upper.bit_length() <= maximum.bit_length())
-        if phase[key] == "0":
-            require(distribution == empty)
-        elif int(phase[key]) < 20:
-            require(upper.bit_length() == maximum.bit_length())
+        require(decimal_count(phase[key]) and service_histogram_matches(distribution, phase[key]))
         attempts += int(phase[key])
     require(str(attempts) == phase["attempts"])
     if not attempts:
@@ -885,6 +953,7 @@ class ScanSchedule:
                 and (current or scheduler["policy"] == "persistent_group_and_phase_rotation.v1")
                 and (type(scheduler.get("last_was_hidden")) is bool if current else "last_was_hidden" not in scheduler)
                 and (current or "cpu_next_section" not in scheduler)
+                and (current or "callback_next_section" not in scheduler)
                 and (current or "last_driver_pass" not in scheduler)
                 and scheduler["clock_domain"] == "GetTickCount64_ms"
                 and scheduler["debt_scope"] == "scheduled_discovery_cycle_due"
@@ -963,6 +1032,14 @@ class ScanSchedule:
                 or group["due_to_returned_cycle"] != self.cycle.report()
                 or any(group[k] != empty for k in ("failed_cycle_service", "due_to_faulted_cycle"))
                 or any(phase[k] != empty for k in ("failed_service", "cancelled_service", "continued_service"))):
+            return result
+        # The last process return is only available from the drain.
+        # Both phase checks need that final window in the time series.
+        if "callback_next_section" in scheduler:
+            if not callback_cursor_matches(scheduler, self.windows, cutoff):
+                return result
+        elif any(row.get("continued", "0") != "0" for row in scheduler["phases"]
+                 if row["phase"] == "hook_callbacks"):
             return result
         if "last_driver_pass" in scheduler:
             result["last_driver_pass"] = driver_pass_cost(scheduler, self.windows, cutoff)

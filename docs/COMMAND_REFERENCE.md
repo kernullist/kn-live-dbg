@@ -10777,6 +10777,23 @@ whether the reported continuation is possible at the final drain.
 Older recordings omit the ordinal. The field cannot reconstruct
 every intermediate section or prove that its source was available.
 
+The optional `callback_next_section` in v2 records the position in
+`hook_callbacks`. Values 0 through 6 refer to object, registry,
+process, thread, image load, minifilter and executive callbacks.
+Position 7 refers to the final check of the collected targets.
+Zero also represents an idle cursor. Check the mapper group's
+`cycle_active`, `next_phase` and `remaining_phases` together.
+Before the first entry, the preceding mapper phase can leave the
+group at `hook_callbacks` with six phases remaining.
+
+The reader checks the ordinal at final drain against mapper cycles,
+callback outcomes, service distributions and the closed process
+intervals. A continuation requires a cursor field. Older v2 logs
+without callback continuations remain readable. Phase returns can
+include an unavailable source or incomplete walk. The cursor gives
+no assurance that a callback was delivered or every target was
+verified.
+
 When the recording includes `last_driver_pass`, the reader also
 checks the last `unbacked_drivers` attempt against its phase totals
 and every reconstructed process dispatch-to-return interval. It

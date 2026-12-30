@@ -13170,6 +13170,49 @@ records a fault. Cancellation keeps the interrupted section pending.
 Reset after join discards that position. No single point-in-time
 snapshot or successful observation of every source is implied.
 
+### Callback discovery across turns
+
+KMON walks the existing object, registry, process, thread, image
+load, minifilter and executive callback surfaces in order. It reads
+the notification scalar once after the executive walk. The last
+section collects recent targets for the existing inline checks.
+The standalone scanner keeps its scope, checkpoint and scalar
+behavior.
+
+At each section boundary the worker checks the periodic process
+deadline before and after interleaved analysis. A due process check
+can defer the next section to the mapper group's next turn. The
+group keeps its original due time. A strict advance to a later
+callback section can keep the current peer slot for the next turn.
+The periodic process group still has priority when due. At most
+seven advances can hold this slot. A cancellation, exception or
+return cannot hold it. Other groups can wait longer for this one
+phase. Each resumed dispatch binds the device and checks the
+module inventory. A single synchronous walk can still overrun.
+The [callback cursor](COMMAND_REFERENCE.md#candidate-discovery-timing)
+and phase counters distinguish a yield from a completed dispatch.
+
+The worker processes each surface independently. Partial coverage
+resets its absence baseline. The pass keeps the observation epoch,
+success and incomplete flags, and numeric positions for one shared
+window of 64 reference selections. No scanner, handle or borrowed
+cursor survives a yield. An interrupted prefix cannot advance the
+committed reference position. Stop, an exception or loss of binding
+invalidates pending redirect confirmations. A yield preserves them.
+The worker checks the connection epoch on both sides of setup.
+On the first dispatch after an epoch change it discards earlier
+callback targets, reference positions, notification and registration
+baselines and pending confirmations. Session reset clears the cursor
+and cached observations after join.
+
+A registered target keeps its own surface start tick in the existing
+callback cache. Waiting for other groups does not renew it. The
+final section excludes records older than 60 s and records with a
+future tick. Expiry of registered records is a coverage gap separate
+from a failed walk. The pass counter records a finished traversal
+with at least one successful surface. It cannot establish complete
+registration coverage, a simultaneous snapshot or callback execution.
+
 The analysis worker measures four synchronous calls in
 `unbacked_drivers`. It stores only the latest attempt, using fixed
 space for the module refresh, driver directory, device back-references

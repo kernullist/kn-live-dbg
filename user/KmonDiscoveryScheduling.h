@@ -66,6 +66,10 @@ enum class KmonCpuSection : unsigned
     Ssdt, Idt, Msr, Cr, HalDispatch, Nmi, DpcTimer, WfpCallout,
     MinifilterIrp, Vbs, Catalog, DataPointers, Count
 };
+enum class KmonCallbackSection : unsigned
+{
+    Object, Registry, Process, Thread, ImageLoad, Minifilter, Executive, Finalize, Count
+};
 
 // Analysis-thread owned. Reset only after joining that worker. A completed
 // dispatch cycle says nothing about successful target observation; scanners
@@ -98,17 +102,33 @@ public:
             State->DriverPass.NoteInventory(state);
         }
     }
-    // Retain only an ordinal. Each entry must rebind before running a
-    // section. Failed setup and exceptions leave no cursor for a new cycle.
     template<class Prepare, class Execute, class Yield, class Stopping, class Clock>
     KmonDiscoveryDispatch RunCpuSections(Prepare prepare, Execute execute, Yield yield, Stopping stopping, Clock clock)
     {
-        auto& s = *State;
-        auto next = s.CpuNext;
-        s.CpuNext = 0;
+        const auto run = [&](KmonCpuSection section)
+        {
+            execute(section);
+            return true;
+        };
+        return RunSections(State->CpuNext, KmonCpuSection::DataPointers, prepare, run, yield, stopping, clock);
+    }
+    template<class Prepare, class Execute, class Yield, class Stopping, class Clock>
+    KmonDiscoveryDispatch RunCallbackSections(Prepare prepare, Execute execute, Yield yield, Stopping stopping, Clock clock)
+    {
+        return RunSections(State->CallbackNext, KmonCallbackSection::Count, prepare, execute, yield, stopping, clock);
+    }
+private:
+    // Retain only an ordinal. Each entry must rebind before running a
+    // section. Failed setup and exceptions leave no cursor for a new cycle.
+    template<class Section, class Prepare, class Execute, class Yield, class Stopping, class Clock>
+    KmonDiscoveryDispatch RunSections(unsigned& cursor, Section skipBoundaryBefore, Prepare& prepare, Execute& execute,
+        Yield& yield, Stopping& stopping, Clock& clock)
+    {
+        auto next = cursor;
+        cursor = 0;
         const auto cancel = [&]()
         {
-            s.CpuNext = next;
+            cursor = next;
             return KmonDiscoveryDispatch::Cancelled;
         };
         if (stopping())
@@ -127,24 +147,28 @@ public:
         constexpr size_t candidate = static_cast<size_t>(KmonDiscoveryGroup::Hidden);
         const auto due = [&]()
         {
-            const auto& cfg = s.Config[candidate];
+            const auto& cfg = State->Config[candidate];
             return cfg.Enabled && cfg.IntervalMs != 0 && Ready(candidate, clock());
         };
         for (;;)
         {
-            execute(static_cast<KmonCpuSection>(next));
+            const bool bound = execute(static_cast<Section>(next));
             if (stopping())
             {
                 return cancel();
             }
+            if (!bound)
+            {
+                return KmonDiscoveryDispatch::Returned;
+            }
             ++next;
-            if (next == static_cast<unsigned>(KmonCpuSection::Count))
+            if (next == static_cast<unsigned>(Section::Count))
             {
                 return KmonDiscoveryDispatch::Returned;
             }
             // A continuation already yields to analysis at the outer boundary.
             bool pending = due();
-            if (!pending && next != static_cast<unsigned>(KmonCpuSection::DataPointers))
+            if (!pending && next != static_cast<unsigned>(skipBoundaryBefore))
             {
                 yield();
                 if (stopping())
@@ -155,11 +179,12 @@ public:
             }
             if (pending)
             {
-                s.CpuNext = next;
+                cursor = next;
                 return KmonDiscoveryDispatch::Continued;
             }
         }
     }
+public:
     template<class Clock, class Configure, class Execute, class Yield, class Stopping>
     void Run(Clock clock, Configure configure, Execute execute, Yield yield, Stopping stopping)
     {
@@ -250,6 +275,7 @@ public:
                     s.Next = (selected + 1) % KmonDiscoveryGroups;
                 }
                 s.Active = static_cast<KmonDiscoveryPhase>(phase); s.ActiveSince = now;
+                const auto previousCallback = s.CallbackNext;
                 auto& p = s.Phases[phase];
                 if (p.Attempts && now >= p.LastAttempt) { p.Gap.Add(now - p.LastAttempt); }
                 ++p.Attempts; p.LastAttempt = now;
@@ -314,8 +340,15 @@ public:
                         p.Overruns += end - now > KmonDiscoveryTurnBudgetMs - (now - begin);
                     }
                     if (!continued || !valid) { return; }
-                    // A cooperative scanner keeps its phase and original due
-                    // time, but cannot retry within this turn or block peers.
+                    // Allow a due process scan between parts of one callback
+                    // pass. Only strict progress within its seven surfaces
+                    // can hold this rotation slot. Never retry in this turn.
+                    if (phase == static_cast<size_t>(KmonDiscoveryPhase::HookCallbacks) &&
+                        s.CallbackNext > previousCallback &&
+                        s.CallbackNext < static_cast<unsigned>(KmonCallbackSection::Count))
+                    {
+                        s.Next = selected;
+                    }
                     completed[selected] = true;
                 }
                 else { finish(false); }
@@ -378,6 +411,7 @@ public:
             L",\"requests\":" + n(s.Requests) + L",\"next_group\":" + mcpjson::Quote(KmonDiscoveryDefinitions[s.Next].Name) +
             L",\"last_was_hidden\":" + b(s.LastWasHidden) +
             L",\"cpu_next_section\":" + n(s.CpuNext) +
+            L",\"callback_next_section\":" + n(s.CallbackNext) +
             L",\"last_driver_pass\":" + s.DriverPass.Json() +
             L",\"active_phase\":" + (s.Active == KmonDiscoveryPhase::None ? L"null" : mcpjson::Quote(KmonDiscoveryPhaseNames[static_cast<size_t>(s.Active)])) +
             L",\"active_service_ms\":" + (s.Active != KmonDiscoveryPhase::None && now >= s.ActiveSince ? n(now - s.ActiveSince) : L"null") +
@@ -407,6 +441,7 @@ private:
         size_t Next = 0;
         bool LastWasHidden = false;
         unsigned CpuNext = 0;
+        unsigned CallbackNext = 0;
         KmonDriverPassTiming DriverPass;
         uint64_t Turns = 0, Requests = 0, Exhausted = 0, Overruns = 0, Stopped = 0, Cancelled = 0, InvalidClocks = 0, Reentrant = 0, YieldFaults = 0;
         bool Initialized = false, Running = false, ClockKnown = false;

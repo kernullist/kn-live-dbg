@@ -9189,6 +9189,8 @@ void KernelMonitor::ResetTemporalDetections()
 {
     // Start holds StateMutex and WatchMutex before publishing a new worker.
     DiscoveryScheduling.Reset();
+    CallbackPass = {};
+    CallbackReferenceCursor = 0;
     HiddenScheduler.ResetSession();
     ProcessHints.Reset();
     ResetUserInventory();
@@ -9577,7 +9579,7 @@ KmonDiscoveryDispatch KernelMonitor::DispatchDiscovery(KmonDiscoveryStep step)
     case KmonDiscoveryPhase::ModuleInventory: ScanModuleInventory(); break;
     case KmonDiscoveryPhase::ImageIntegrity: ScanKernelImageIntegrity(); break;
     case KmonDiscoveryPhase::DriverTamper: ScanDriverTamper(); break;
-    case KmonDiscoveryPhase::HookCallbacks: ScanHookCallbacks(); break;
+    case KmonDiscoveryPhase::HookCallbacks: return ScanHookCallbacks();
     case KmonDiscoveryPhase::CallbackLifecycle: ScanCallbackLifecycleSurfaces(); break;
     case KmonDiscoveryPhase::PlatformEvidence: ScanPlatformEvidence(); break;
     case KmonDiscoveryPhase::HookInput: ScanHookInput(); break;
@@ -14925,83 +14927,166 @@ void KernelMonitor::ScanOrphanMappedPages()
     }
 }
 
-void KernelMonitor::ScanHookCallbacks()
+bool KernelMonitor::BeginCallbackPass(uint64_t epoch)
 {
-    KmonReferenceWindow callbackWindow(ReferenceScanCursors[L"kernel:callbacks"], 64);
+    const bool changed = CallbackPass.Epoch != 0 && !CallbackPass.Current(epoch);
+    if (changed)
+    {
+        CallbackReferenceCursor = 0;
+        ExecutionCallbackCache.clear();
+        EvidenceSurfaceBaselines.erase(L"notify_mask");
+        for (auto it = EvidenceSurfaceBaselines.lower_bound(L"callback:");
+            it != EvidenceSurfaceBaselines.end() && it->first.rfind(L"callback:", 0) == 0;)
+        {
+            it = EvidenceSurfaceBaselines.erase(it);
+        }
+        InvalidateCallbackRedirectConfirmations();
+    }
+    CallbackPass = {};
+    CallbackPass.Epoch = epoch;
+    CallbackPass.References = KmonReferenceProgress(CallbackReferenceCursor, 64);
+    return changed;
+}
+
+KmonDiscoveryDispatch KernelMonitor::ScanHookCallbacks()
+{
     CallbackConfirmationAttempt attempt(this);
     DeviceClient* device = nullptr;
     SymbolEngine* symbols = nullptr;
+    const wchar_t* boundary = nullptr;
+    const auto prepare = [&](bool first)
     {
-        std::lock_guard<std::mutex> lock(StateMutex);
-        device = Device;
-        symbols = Symbols;
-    }
-    if (device == nullptr || !device->IsOpen())
+        {
+            std::lock_guard<std::mutex> lock(StateMutex);
+            device = Device;
+        }
+        if (device == nullptr || !device->IsOpen())
+        {
+            EmitUnique(L"hook.unbacked", L"scan_failed:callbacks:device", L"", L"callback",
+                L"callback scan skipped; kernel device is not open", L"Device is null or closed");
+            return false;
+        }
+        ClearEmittedKey(L"scan_failed:callbacks:device");
+        const auto epoch = device->ObservationEpoch();
+        if (!GetLiveTargets(&device, &symbols) || symbols->CopyModules().empty())
+        {
+            EmitUnique(L"hook.unbacked", L"scan_failed:callbacks:inventory", L"", L"callback",
+                L"callback scan skipped; kernel module inventory unavailable", L"LoadKernelModules failed or empty");
+            return false;
+        }
+        ClearEmittedKey(L"scan_failed:callbacks:inventory");
+        if (!epoch || device->ObservationEpoch() != epoch || (!first && !CallbackPass.Current(epoch)))
+        {
+            EmitUnique(L"sensor.coverage", L"scan_failed:callbacks:source", L"", L"callback",
+                L"callback pass interrupted", L"observation source changed during setup or between dispatches");
+            return false;
+        }
+        if (first && BeginCallbackPass(epoch))
+        {
+            EmitUnique(L"sensor.coverage", L"scan_failed:callbacks:source", L"", L"callback",
+                L"callback comparison history reset", L"observation source changed between passes");
+        }
+        return true;
+    };
+    bool confirmed = false;
+    const auto result = DiscoveryScheduling.RunCallbackSections(prepare,
+        [&](KmonCallbackSection section)
+        {
+            if (CallbackPass.Current(device->ObservationEpoch()))
+            {
+                if (section == KmonCallbackSection::Finalize)
+                {
+                    confirmed = FinishHookCallbacks();
+                }
+                else
+                {
+                    boundary = ScanHookSurface(section, *device, *symbols);
+                }
+                if (CallbackPass.Current(device->ObservationEpoch()))
+                {
+                    if (section == KmonCallbackSection::Finalize && CallbackPass.Succeeded && !StopRequested.load())
+                    {
+                        CallbackReferenceCursor = CallbackPass.References.CompletedCursor();
+                        HookScans.fetch_add(1);
+                    }
+                    return true;
+                }
+            }
+            confirmed = false;
+            EmitUnique(L"sensor.coverage", L"scan_failed:callbacks:source", L"", L"callback",
+                L"callback pass interrupted", L"observation source changed");
+            return false;
+        },
+        [&]()
+        {
+            ServicePendingAnalysis(boundary);
+        },
+        [&]()
+        {
+            return StopRequested.load();
+        },
+        []()
+        {
+            return GetTickCount64();
+        });
+    if (result == KmonDiscoveryDispatch::Continued || (result == KmonDiscoveryDispatch::Returned && confirmed))
     {
-        EmitUnique(
-            L"hook.unbacked",
-            L"scan_failed:callbacks:device",
-            std::wstring(),
-            L"callback",
-            L"callback scan skipped; kernel device is not open",
-            L"Device is null or closed");
-        return;
+        attempt.Complete();
     }
-    ClearEmittedKey(L"scan_failed:callbacks:device");
-    if (!GetLiveTargets(&device, &symbols) || symbols->CopyModules().empty())
-    {
-        EmitUnique(
-            L"hook.unbacked",
-            L"scan_failed:callbacks:inventory",
-            std::wstring(),
-            L"callback",
-            L"callback scan skipped; kernel module inventory unavailable",
-            L"LoadKernelModules failed or empty");
-        return;
-    }
-    ClearEmittedKey(L"scan_failed:callbacks:inventory");
+    return result;
+}
 
-    KernelCallbackScanner scanner(*device, *symbols);
+const wchar_t* KernelMonitor::ScanHookSurface(KmonCallbackSection section, DeviceClient& device, SymbolEngine& engine)
+{
+    struct Surface
+    {
+        const wchar_t* Scope;
+        const wchar_t* Boundary;
+    };
+    static constexpr Surface surfaces[] =
+    {
+        {L"object", L"after_callback_surface:ob"},
+        {L"registry", L"after_callback_surface:registry"},
+        {L"process", L"after_callback_surface:process"},
+        {L"thread", L"after_callback_surface:thread"},
+        {L"imageload", L"after_callback_surface:imageload"},
+        {L"minifilter", L"after_callback_surface:minifilter"},
+        {L"executive", L"after_callback_surface:executive"}
+    };
+    static_assert(std::size(surfaces) == static_cast<unsigned>(KmonCallbackSection::Finalize));
+    const auto& spec = surfaces[static_cast<unsigned>(section)];
+    KernelCallbackScanner scanner(device, engine);
     KernelCallbackScanResult result = {};
     std::wstring error;
-    if (!scanner.Scan(L"all", &result, &error, [&](const wchar_t* surface)
-        {
-            const auto boundary = L"after_callback_surface:" + std::wstring(surface);
-            ServicePendingAnalysis(boundary.c_str());
-        }))
+    const bool success = scanner.ScanImpl(spec.Scope, &result, &error, {}, KernelCallbackScanner::Pass::MonitorSurface);
+    if (StopRequested.load() || !CallbackPass.Current(device.ObservationEpoch()))
     {
-        EmitUnique(
-            L"hook.unbacked",
-            L"scan_failed:callbacks",
-            std::wstring(),
-            L"callback",
-            L"callback scan failed",
-            error.empty() ? L"Scan returned false" : error);
-        return;
+        return spec.Boundary;
     }
-    HookScans.fetch_add(1);
-    ClearEmittedKey(L"scan_failed:callbacks");
-    if (result.Incomplete)
+    CallbackPass.Succeeded |= success;
+    if (!success || result.Incomplete)
     {
+        CallbackPass.Incomplete = true;
         EmitUnique(
             L"hook.unbacked",
             L"scan_failed:callbacks:coverage",
             std::wstring(),
             L"callback",
             L"callback walk was incomplete; extra unbacked callbacks may be missed",
-            result.Warnings.empty()
-                ? L"Incomplete is true"
-                : result.Warnings.front());
-    }
-    else
-    {
-        ClearEmittedKey(L"scan_failed:callbacks:coverage");
+            result.Warnings.empty() ? (error.empty() ? L"Incomplete is true" : error) : result.Warnings.front());
     }
 
     size_t callbacksProcessed = 0;
     for (const KernelCallbackRecord& record : result.Records)
     {
-        if (++callbacksProcessed % 32 == 0) { ServicePendingAnalysis(L"callback_records"); }
+        if (++callbacksProcessed % 32 == 0)
+        {
+            ServicePendingAnalysis(L"callback_records");
+        }
+        if (StopRequested.load() || !CallbackPass.Current(device.ObservationEpoch()))
+        {
+            return spec.Boundary;
+        }
         bool emittedUnbacked = false;
         auto emitCallbackIfUnbacked = [&](
             uint64_t fn,
@@ -15014,12 +15099,12 @@ void KernelMonitor::ScanHookCallbacks()
             {
                 const auto role = (slotVerified ? L"callback:" : L"callback_unverified:") + record.Kind +
                     (which[0] == L'\0' ? L":pre" : L":post");
-                if (callbackWindow.Select(ExecutionReferences.size() < 256))
+                if (CallbackPass.References.Select(ExecutionReferences.size() < 256))
                 {
                     QueueExecutionReference(fn, slotVerified ? slot : 0, role);
                 }
             }
-            if (fn == 0 || AddressNotConfirmedOutsideLoadedModules(symbols, fn))
+            if (fn == 0 || AddressNotConfirmedOutsideLoadedModules(&engine, fn))
             {
                 return;
             }
@@ -15079,22 +15164,61 @@ void KernelMonitor::ScanHookCallbacks()
         CompareEvidenceSurface(L"callback:" + surface.Name, snapshot, surface.CoverageComplete,
             L"registration pointer and known enable state; callback delivery is not proven");
     }
-    if (result.NotifyEnableMaskKnown)
+    if (section == KmonCallbackSection::Executive)
     {
-        CompareEvidenceSurface(L"notify_mask", {{L"raw", HexU64(result.NotifyEnableMaskRaw)}}, true,
-            L"exact symbol scalar; bit meanings unavailable");
+        if (result.NotifyEnableMaskKnown)
+        {
+            CompareEvidenceSurface(L"notify_mask", {{L"raw", HexU64(result.NotifyEnableMaskRaw)}}, true,
+                L"exact symbol scalar; bit meanings unavailable");
+        }
+        else
+        {
+            CompareEvidenceSurface(L"notify_mask", {}, false, L"notify enable mask unavailable");
+        }
+    }
+    ExecutionCallbackCache[std::wstring(L"registered:") + spec.Scope] =
+        {result.SnapshotTickMs, std::move(result.Records)};
+    return spec.Boundary;
+}
+
+bool KernelMonitor::FinishHookCallbacks()
+{
+    if (!CallbackPass.Succeeded)
+    {
+        EmitUnique(L"hook.unbacked", L"scan_failed:callbacks", L"", L"callback",
+            L"callback scan failed", L"all callback surfaces failed");
+        return false;
+    }
+    ClearEmittedKey(L"scan_failed:callbacks");
+    ClearEmittedKey(L"scan_failed:callbacks:source");
+    std::vector<KernelCallbackRecord> targets;
+    if (!CollectCallbackTargets(GetTickCount64(), targets))
+    {
+        EmitUnique(L"sensor.coverage", L"scan_failed:callbacks:age", L"", L"callback",
+            L"callback records expired before inline verification", L"outside the callback cache window");
     }
     else
     {
-        CompareEvidenceSurface(L"notify_mask", {}, false, L"notify enable mask unavailable");
+        ClearEmittedKey(L"scan_failed:callbacks:age");
     }
-    RememberExecutionCallbacks(L"registered", result.Records);
-    std::vector<KernelCallbackRecord> targets;
-    const uint64_t now = GetTickCount64();
+    if (!CallbackPass.Incomplete)
+    {
+        ClearEmittedKey(L"scan_failed:callbacks:coverage");
+    }
+    return ScanCallbackInlineTargets(targets);
+}
+
+bool KernelMonitor::CollectCallbackTargets(uint64_t now, std::vector<KernelCallbackRecord>& targets)
+{
+    bool current = true;
     for (auto it = ExecutionCallbackCache.begin(); it != ExecutionCallbackCache.end();)
     {
-        if (now - it->second.first > 60000)
+        if (now < it->second.first || now - it->second.first > 60000)
         {
+            if (it->first.rfind(L"registered:", 0) == 0 && !it->second.second.empty())
+            {
+                current = false;
+            }
             it = ExecutionCallbackCache.erase(it);
         }
         else
@@ -15103,10 +15227,7 @@ void KernelMonitor::ScanHookCallbacks()
             ++it;
         }
     }
-    if (ScanCallbackInlineTargets(targets))
-    {
-        attempt.Complete();
-    }
+    return current;
 }
 
 void KernelMonitor::RememberExecutionCallbacks(

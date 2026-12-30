@@ -39444,3 +39444,161 @@ and strict replay exited 3. All 2,396 EFS rows (10,080,033 bytes)
 matched the saved export without loss or rotation. Another 22
 rehashed edits failed validation. The runner, test driver, temporary
 registration and CLR session were gone after cleanup.
+
+## Callback discovery continuations on 2026-12-30
+
+### Device timing before the change
+
+Two private diagnostic builds used the previous [driver inventory
+test](#driver-inventory-checks-on-2026-12-30), its local symbols,
+read-only device session and inactive watch. They timed the existing
+walks and interleaved analysis on the same Windows x64 PC. The
+second also recorded module refreshes and index acquisition times.
+All times are elapsed milliseconds. Index acquisition and display
+name lookup can overlap. The totals include off-CPU time and are
+specific to these runs.
+
+| Measurement | First probe | Second probe |
+| --- | ---: | ---: |
+| Active time | 176,516 | 233,109 |
+| Entire callback phase | 27,265 | 27,187 |
+| Object | 7,031 | 7,828 |
+| Registry | 3,469 | 3,359 |
+| Process | 3,359 | 2,906 |
+| Thread | 3,063 | 3,000 |
+| Image load | 2,921 | 3,125 |
+| Minifilter | 0 | 0 |
+| Executive | 3,984 | 4,000 |
+| Interleaved analysis at the seven boundaries | 126 | 79 |
+| Outside the measured regions | 3,312 | 2,890 |
+| Display name lookup within the walks, 28 calls | 641 | 203 |
+| Queue wait of the expired process scan | 26,984 | 26,453 |
+| Overlap with callback phase | 26,781 | 26,250 |
+
+The second probe observed six module refreshes during watched
+reference service. Each cleared a populated index. The 29 index
+acquisition attempts within the phase accounted for 20,937 ms.
+The implementation retains the refreshes and the callback name
+lookups. A zero time is a clock reading and says nothing about
+source completeness. Process attempts 13 and 15 respectively
+expired before dispatch. All 2,084 and 2,461 rows matched their
+separate exports. Both reports matched the schedule and exited 3
+under the strict requirements. None of the 18 initial candidates
+in either run had a first successful observation.
+
+### Device trial with a full rotation at each yield
+
+The first uninstrumented trial linked the new Release objects
+to the same owned runner. The runner waited for callback progress
+as well as the CPU and page checks. It allowed a further 8 s within
+the original 420 s, 48 process scans and 64 MiB limits. The active
+interval was 373,078 ms and stop took 2,094 ms. All ten groups ran.
+The CPU and orphan page phases each returned twice. The scanner
+yielded five times. The next callback positions were 1, 2, 3, 5,
+7 and finally 0. The elapsed time from first dispatch to last
+return was 186,359 ms. The early observations were older than the
+60 s cache limit at final collection. A shared warning key could
+suppress the expiration message after an incomplete walk.
+
+Maximum queue delay was 7,391 ms. No attempt expired before dispatch.
+Attempt 15 expired during the scan before the first charged call,
+3,625 ms after entry. Attempt 29 was cancelled after 1,462 calls.
+Twenty-seven batches had no incomplete CID reports, five first
+observations, 486 terminated pairs and zero revisits. All 18 initial
+candidates were still waiting. The schedule matched and strict
+replay exited 3. All 2,835 EFS rows (16,470,089 bytes) matched the
+separate export. The reader rejected 29 rehashed changes to the
+cursor and counters. This trial prompted a bounded change to the
+[rotation](ARCHITECTURE.md#callback-discovery-across-turns) and
+separate coverage reporting for expired records.
+
+### Device trial with a bounded return to the same callback pass
+
+The next runner (`5B904AD6CD0E1A18`) used identical stop conditions.
+It ran for 245,750 ms and stopped in 2,766 ms. The first callback
+dispatch began 39,891 ms before the last return. Three yields left
+positions 1, 3 and 5. The final return left 0. The longest yielding
+dispatch took 7,860 ms. The final dispatch took 3,875 ms. The next
+mapper phase ran once. No age warning was recorded. The callback
+walk still reported incomplete coverage. All ten groups dispatched,
+including 71 peer attempts and returns from the CPU, orphan page
+and module phases.
+
+Twenty process attempts produced 18 batches. Attempt 14 waited
+7,063 ms and expired 3,843 ms after entry without a charged read.
+The first callback dispatch started 8,079 ms before that scan.
+Attempts 15 and 16 waited 2,141 and 1,781 ms and both collected.
+Stop cancelled attempt 20. Two batches had incomplete CID results.
+The completed pairs were 324 exited processes with zero threads.
+All 18 retained initial candidates lacked a first success and none
+had a revisit. Strict replay exited 3. The 2,390 EFS rows
+(11,482,643 bytes) matched the saved export.
+
+### Review and controlled checks
+
+The first version of the interval check used the process time
+series before its last return had been added. It rejected a valid
+callback between the last two scans in the synthetic control and
+the first device trial. Moving the check after final reconciliation
+restored both matches. A stop during analysis may also leave a
+nonzero position on the first attempt with zero continuations.
+The reader now checks that case and the bound of seven yields per
+completed pass plus the current position. Both device trials
+rejected all 39 rehashed changes each, including altered duration
+fields and missing continuation state.
+
+The same reader reconciled the schedules and byte-identical
+exports from ten saved sessions, including the earlier formats
+(22,373 events and 149 dispatches). All ten were still partial
+under the initial revisit requirement. The closed-log controls
+covered 1,253 simulated batches across 27 sessions, 99 timed scans
+and 30 simulated rotation partitions.
+
+The default Release core passed 503 C++ discovery checks and
+122,485 independent checks. Each of the three new synthetic runs
+used 480 turns, completed three callback passes and reached the
+following phase. The measured-cost run had no expirations in
+163 process cycles. A 25 s stall preserved one late cycle out of
+164. The interleaved-analysis case crossed six deadlines during
+analysis and had no late dispatches in 162 cycles. A changed
+source, lost binding, stops and exceptions were simulated.
+Two optional tests needing saved pressure inputs were skipped.
+
+Review also found a path from a new connection to registration
+baselines retained from an earlier connection. With the updated
+x64 controller (`157E017FF7944A95`), 24 integration checks on an
+unopened device included same-epoch retention and rejection of
+old targets, baselines and selection positions across a simulated
+replacement. Three repetitions each on the host and in the
+restricted environment passed 122,516 scheduling, 19,543 inventory
+and 1,551 deep checks. The controller passed 581 console, 114
+timeline, 127 image read and 3,116 command checks. The recording
+suite passed 12 trials, 27,180 replay checks and eight image
+controls. All 186 public-content controls passed. Existing C4244
+and C4457 build warnings remain. The [sanitizer issue](#driver-pass-timing-on-2026-12-30)
+and a live epoch replacement remain unverified.
+
+### Final device check after the epoch correction
+
+The same x64 test-signing host and WDM service ran the corrected
+code with one connection (runner `E1577B37CD6B2435`). The active
+interval was 224,625 ms. Shutdown took 2,032 ms. All ten groups
+started, including 58 peer attempts. The four callback dispatches
+left positions 1, 3, 5 and 0 across 44,672 ms. The longest yield
+took 8,188 ms. The last return took 4,391 ms. No expiry warning
+was recorded. The walk remained incomplete. The mapper advanced
+to callback lifecycle but did not dispatch that phase before stop.
+
+All three intervening process scans collected. Across all 17
+attempts the longest queue time was 4,812 ms. Scan 6 waited
+4,750 ms, including 4,484 ms during the driver phase, then
+expired after 6,750 ms and 1,482 calls. Stop cancelled scan 17.
+The 15 batches showed no CID incompleteness, 270 exit and
+zero-thread pairs and four reconciliations. Four first successes
+were outside the 18 retained initial candidates. All 18 still
+awaited their first success and no revisit was confirmed.
+Strict replay returned 3. The schedules matched and the 2,169
+EFS rows (10,481,230 bytes) matched the independent export.
+All 39 rehashed edits were rejected again. The test driver,
+registration, worker and CLR trace were absent after shutdown.
+Single-session results do not establish a wait bound.

@@ -136,6 +136,10 @@ public:
         std::wstring* error);
 
 private:
+    friend class KernelMonitor;
+    enum class Pass { Command, MonitorSurface };
+    bool ScanImpl(const std::wstring& scope, KernelCallbackScanResult* result, std::wstring* error,
+        const std::function<void(const wchar_t*)>& checkpoint, Pass pass);
     bool ScanProcessCallbacks(KernelCallbackScanResult* result, std::wstring* error);
     bool ScanThreadCallbacks(KernelCallbackScanResult* result, std::wstring* error);
     bool ScanImageLoadCallbacks(KernelCallbackScanResult* result, std::wstring* error);

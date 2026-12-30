@@ -3384,6 +3384,12 @@ bool KernelCallbackScanner::ScanExecutiveCallbacks(KernelCallbackScanResult* res
 bool KernelCallbackScanner::Scan(const std::wstring& scope, KernelCallbackScanResult* result, std::wstring* error,
     const std::function<void(const wchar_t*)>& checkpoint)
 {
+    return ScanImpl(scope, result, error, checkpoint, Pass::Command);
+}
+
+bool KernelCallbackScanner::ScanImpl(const std::wstring& scope, KernelCallbackScanResult* result, std::wstring* error,
+    const std::function<void(const wchar_t*)>& checkpoint, Pass pass)
+{
     bool ok = false;
 
     do
@@ -3487,7 +3493,9 @@ bool KernelCallbackScanner::Scan(const std::wstring& scope, KernelCallbackScanRe
         {
             runSurface(L"executive", &KernelCallbackScanner::ScanExecutiveCallbacks);
         }
-        if (scanProcess || scanThread || scanImageLoad)
+        // The monitor visits one surface at a time. Keep one scalar
+        // observation after the last surface, including a failed walk.
+        if (pass == Pass::MonitorSurface ? scanExecutive : (scanProcess || scanThread || scanImageLoad))
         {
             std::vector<SymbolMatchInfo> matches;
             if (symbols_.EnumerateSymbols(L"nt!PspNotifyEnableMask", 2, &matches, nullptr) &&

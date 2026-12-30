@@ -48,6 +48,7 @@ def contract(o, report):
             else "last_was_hidden" not in report, "selection state matches the policy")
     if report["policy"] == PERIODIC:
         o.check(report["cpu_next_section"] in {str(i) for i in range(12)}, "bounded CPU continuation")
+        o.check(report["callback_next_section"] in {str(i) for i in range(8)}, "bounded callback continuation")
     o.check(report["turn_budget_ms"] == "250" and report["debt_scope"] == "scheduled_discovery_cycle_due", "cooperative scope")
     o.check(all(report[k] is False for k in ("target_success_reported", "hard_deadline_enforced", "individual_scanner_preemption",
                                             "shutdown_drain_included")) and report["interleaved_analysis_in_turn_service"] is True,
@@ -104,19 +105,22 @@ def deterministic(o, data):
     if current:
         driver_timing(o, data["driver_passes"])
         names.update(("periodic", "periodic_spike", "periodic_cancel", "periodic_alone", "periodic_busy", "driver_cancel",
-                      "periodic_cpu", "periodic_cpu_stall", "periodic_cpu_yield"))
+                      "periodic_cpu", "periodic_cpu_stall", "periodic_cpu_yield",
+                      "periodic_callbacks", "periodic_callbacks_stall", "periodic_callbacks_yield"))
     o.check(data["schema"] == "kn.discovery_scheduler_fixtures.v1" and data["synthetic_clock"] is True and
             len(data["scenarios"]) == len(names) and
             {s["name"] for s in data["scenarios"]} == names, "explicit complete synthetic corpus")
     for scenario in data["scenarios"]:
         name = scenario["name"]
         load = name.startswith("periodic")
-        turns = 240 if load else 160
+        callbacks = name.startswith("periodic_callbacks")
+        turns = 480 if callbacks else 240 if load else 160
         interval = 4000 if name == "flood" else 100000 if name in ("midcycle_request", "last_phase_overrun", "depletion") else 0
         reserve = current and (load or interval > 0)
         last_hidden = spike = False
-        cpu, cpu_passes, after_yield = 0, 0, 0
+        cpu, callback, passes, after_yield = 0, 0, 0, 0
         dispatch_order = []
+        peer_visits = []
         o.check(len(scenario["turns"]) == turns and (scenario["final"]["policy"] == PERIODIC) == current,
                 "fixed turn count and policy")
         groups = [dict(due=None, request=None, next=0, active=False, fault=False, invalid=False, started=0, returned=0,
@@ -172,6 +176,8 @@ def deterministic(o, data):
                         f"{name}: ready group rotation and shared budget")
                 last_hidden = group == 1
                 dispatch_order.append(group)
+                if not last_hidden and not (callbacks and phase == 8 and callback):
+                    peer_visits.append(group)
                 if not (reserve and last_hidden):
                     while ring[0] != group:
                         ring.rotate(-1)
@@ -198,33 +204,40 @@ def deterministic(o, data):
                 cancelled = call["cancelled"]
                 continued = call["continued"]
                 partial = name in ("continued", "continued_slow") and phase == 18 and index < 30
-                sectioned = name.startswith("periodic_cpu") and phase == 14
+                sectioned = name.startswith("periodic_cpu") and phase == 14 or callbacks and phase == 8
                 if sectioned:
                     # Replay the wall clock using the independently tracked
                     # next candidate deadline and the ordered part costs.
-                    start = cpu
+                    start = callback if callbacks else cpu
+                    costs = (7828, 3359, 2906, 3000, 3125, 0, 4000, 2890) if callbacks else (2000,) * 12
                     elapsed, boundaries = 37, 0
-                    slow_yield = name == "periodic_cpu_yield"
+                    slow_yield = name.endswith("_yield")
                     deadline = due(groups[1])
-                    for part in range(start, 12):
-                        if part == 4 and name == "periodic_cpu_stall" and not spike:
+                    for part in range(start, len(costs)):
+                        if part == (0 if callbacks else 4) and name.endswith("_stall") and not spike:
                             elapsed, spike = elapsed + 25000, True
                         else:
-                            elapsed += 900 if slow_yield else 2000
-                        if now + elapsed >= deadline or part == 11:
+                            elapsed += 900 if slow_yield else costs[part]
+                        if now + elapsed >= deadline or part + 1 == len(costs):
                             break
-                        if part < 10:
+                        if callbacks or part < 10:
                             boundaries += 1
                             elapsed += 1000 if slow_yield else 51
                             if now + elapsed >= deadline:
                                 after_yield += 1
                                 break
                     o.check(call["sections"] == list(range(start, part + 1)) and call["head"] is (start == 0)
-                            and call["boundaries"] == boundaries, "CPU order, per-entry binding and analysis service")
-                    cpu = (part + 1) % 12
-                    partial = cpu != 0
-                    cpu_passes += not partial
-                o.check(continued == partial, "only injected or periodic CPU continuation")
+                            and call["boundaries"] == boundaries, "section order, per-entry binding and analysis service")
+                    partial = part + 1 < len(costs)
+                    if callbacks:
+                        callback = part + 1 if partial else 0
+                        if partial:
+                            o.check(start < callback <= 7, "only forward progress holds the callback slot")
+                            ring.rotate(1)
+                    else:
+                        cpu = part + 1 if partial else 0
+                    passes += not partial
+                o.check(continued == partial, "only injected or periodic continuation")
                 o.check(fault == (name == "head_fault" and phase == 2), "only injected scanner faults")
                 driver_stop = name == "driver_cancel" and phase == 4 and not cancelled_turns
                 o.check(cancelled == (name == "cancel" and index == 0 or driver_stop or
@@ -313,6 +326,7 @@ def deterministic(o, data):
         if current:
             o.check(final["last_was_hidden"] is last_hidden, "candidate eligibility survives turn boundaries")
             o.check(final["cpu_next_section"] == str(cpu), "CPU cursor matches completed sections")
+            o.check(final["callback_next_section"] == str(callback), "callback cursor matches completed sections")
         o.check(final["active_phase"] is None and final["active_service_ms"] is None and final["next_group"] == GROUPS[ring[0]], "active state released and cursor retained")
         o.check([int(final[k]) for k in ("turns", "exhausted_turns", "overrunning_turns", "stopped_turns", "invalid_clocks", "analysis_yield_faults", "reentrant_calls")] ==
                 [turns, exhausted, overrun, stopped, invalid, yield_faults, int(name == "reentrant")], f"{name}: actual turn outcomes")
@@ -360,22 +374,31 @@ def deterministic(o, data):
         if load and name != "periodic_alone":
             peers = [g for g in dispatch_order if g != 1]
             order = [g for g in range(10) if g != 1]
-            o.check(all(g == order[i % 9] for i, g in enumerate(peers)), "ordered peer progress under load")
+            o.check(all(g == order[i % 9] for i, g in enumerate(peer_visits)), "ordered peer progress under load")
+            if callbacks:
+                o.check(len(peers) - len(peer_visits) == phases[8]["continued"] - bool(callback),
+                        "only actual callback resumes can share an earlier peer visit")
+                chain = 0
+                for g in peers:
+                    chain = chain + 1 if g == 2 else 0
+                    o.check(chain <= 8, "a callback phase cannot hold the peer slot beyond its last section")
             o.check(not any(a == b == 1 for a, b in zip(dispatch_order, dispatch_order[1:])), "no consecutive priority")
             late = sum(value >= 10000 for value in groups[1]["wait"])
-            o.check(late == int(name in ("periodic_spike", "periodic_cpu_stall")), "retain the nonpreemptible delay without repeated expiry")
-            if name.startswith("periodic_cpu"):
-                o.check(cpu_passes == phases[14]["returned"] > 0 and phases[14]["continued"] > 0,
-                        "CPU passes resume to the tail without starving orphan page work")
-                o.check(phases[15]["returned"] > 0, "subsequent kernel page phase still runs")
-                if name == "periodic_cpu_yield":
+            o.check(late == int(name in ("periodic_spike", "periodic_cpu_stall", "periodic_callbacks_stall")),
+                    "retain the nonpreemptible delay without repeated expiry")
+            if name.startswith("periodic_cpu") or callbacks:
+                split = 8 if callbacks else 14
+                o.check(passes == phases[split]["returned"] > 0 and phases[split]["continued"] > 0,
+                        "section passes resume to the tail")
+                o.check(phases[split + 1]["returned"] > 0, "subsequent phase still runs")
+                if name.endswith("_yield"):
                     o.check(after_yield > 0, "candidate became due during interleaved analysis")
-                print(name, "CPU passes", cpu_passes, "continuations", phases[14]["continued"], "after yield", after_yield)
+                print(name, "passes", passes, "continuations", phases[split]["continued"], "after yield", after_yield)
             print(name, "candidate cycles", groups[1]["started"], "late", late, "peer phases", len(peers))
 
 
 def integration(o, data):
-    expected = 16 if data["pending"]["policy"] == PERIODIC else 15
+    expected = 24 if data["pending"]["policy"] == PERIODIC else 15
     o.check(data["schema"] == "kn.discovery_scheduler_test.v1" and data["passed"] is True and data["checks"] == expected,
             "actual worker controls passed")
     o.check(data["driver_loaded"] is False and data["worker_native_phases_dispatched"] is False and
