@@ -418,6 +418,17 @@ file label, journal outcome or a retention count on separate rehashed
 copies. Keep the [diagnostic result](VALIDATION.md#image-publication-diagnostics-on-2026-12-30)
 separate from journal membership and offline replay.
 
+Run `tools/validate-image-reference-preparation.ps1` in Release and
+Debug and `tools/validate-reference-blobs.ps1`. Check cancellation,
+an incompatible writer, zero length, a one-byte caller cap and
+64 MiB plus one. Run `--self-test all` to verify the
+[retention diagnostics](COMMAND_REFERENCE.md#reference-retention-failures)
+in the saved raw archive after the source lease closes. Test an
+unexplained missing reference and an actual empty file separately.
+For closed device runs, match the recording and snapshot, verify
+each raw payload hash and reconcile capture with publication.
+Keep unknown reasons and missing files in the denominator.
+
 For [image read drops](ARCHITECTURE.md#image-read-drop-stages), compare
 the closed pipeline breakdown with the final image ledger. Check the
 two rejected maxima against their respective byte limits. Test a

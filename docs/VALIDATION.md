@@ -40630,3 +40630,88 @@ Full image progress, publication, process budget and phase criteria
 were unmet. Both combined readers exited 3. This was a different
 boot from the prior twelve recordings. No cross-boot identity or
 performance comparison is implied. Gate 0 remains open.
+
+## Reference retention failures on 2026-12-30
+
+**Prior device files.** Rechecked 95 encrypted v3 read archives
+from the [32-range run](#recorded-image-range-limit-on-2026-12-30),
+the two [replacement trials](#concurrent-replacement-trials-on-2026-12-30)
+and the [smaller retry run](#cid-retry-stops-on-2026-12-30).
+Verified each payload hash and matched each file to a recorded read.
+The respective numbers of missing references were 10/37, 0/17,
+3/25 and 0/16. All 13 had the same generic capture error. Their
+causes remain unknown.
+
+**Local files and simulated observations.** Exercised both retention
+entry points on owned files. A competing writer produced a reopen
+failure with Win32 32. A pending cancellation returned 995 with and
+without an error string. Invalid inputs after cancellation had no
+stale error code, a later success cleared the diagnostic and a second
+open left the earlier snapshot intact. A one-byte caller allowance
+and a 67,108,865-byte file against the global 64 MiB limit both reported
+the applicable limit with zero bytes read. The latter still held a
+comparison lease until release. A zero-length file recorded a measured
+zero. These [failure details](COMMAND_REFERENCE.md#reference-retention-failures)
+use the existing private field without a path or file identifier.
+
+Release and Debug passed 240 core checks, 165 independent checks and
+11 dispatch snapshots each. The reference blob test passed 45 checks
+and its independent content and cleanup oracle. The Release x64
+controller passed the 150 preparation checks and `--self-test all`.
+Its 198 image read checks included writing and reopening the archive
+for an actual empty file and a separate unexplained missing reference.
+Neither had a retained identity, bytes, hash or successful recheck.
+The simulated recording check passed 27,180 checks across twelve
+trials with all receipts. This incremental link retained C4744
+warnings. No driver was loaded for these controls.
+
+**Local device.** Ran the private background monitor without the
+replacement workload. Used the same pinned WDK test driver and test
+boot as in the [CID test](#cid-retry-stops-on-2026-12-30), with VBS
+status 2 and signature status `UnknownError`. The restricted owner
+session ran for 237,734 ms and stopped in 4,594 ms. Both trace checks,
+driver stop, registration removal and the independent cleanup checks
+passed. The encrypted recording and snapshot matched at 1,521 events
+and 9,947,628 bytes without rotation or dropped events.
+
+All 48 raw payload digests matched their sweep entries. There were
+34 committed references to 14 distinct blobs totaling 16,622,032
+bytes. The remaining 14 captures all reported `stage=read`,
+`status=size_limit_exceeded`, `file_bytes=120332520`,
+`limit_bytes=67108864` and `read_bytes=0`. Their reference fields
+had no path, identity, hash, retained data or successful recheck.
+These were 14 turns of one unfinished sweep covering the first
+448 of 4,830 ranges in 170,224 ms. The size observations alone do
+not establish identical file contents. No size limit changed.
+
+**Offline verification.** The closed journal had 74 committed segments
+and 123 unique paths. The first local check expected an unwrapped
+recipe and stopped on the outer publication. Repeated it with the
+scope publication and original assessment checks. All 34 recipes and
+17 of 18 manifests reproduced the original claims and passed the
+independent PE and read-receipt oracle. Two of those 17 still had
+unknown tails. The large sweep failed with `slice_recipe_not_published`
+and no claim. All 114 image artifacts retained their pre-replay sizes
+and hashes.
+
+| Recipe range result | Ranges | Bytes |
+| --- | ---: | ---: |
+| Compared | 8 | 31,744 |
+| Discardable | 1 | 3,584 |
+| Reference qualification failed | 807 | 3,271,680 |
+| Total | 816 | 3,307,008 |
+
+All 113 recorded target reads in the recipes completed. Checked
+the range lengths, executable sections and image bounds separately.
+For 807 ranges across 13 references, the recorded normalization
+had `dynamic_present=true` and `dynamic_complete=false`. The
+verifier withheld comparison before reading those target ranges.
+The generic failure does not identify the underlying relocation
+parser condition. No resident image had a complete gap-free result.
+
+The strict reader matched the ledgers and returned 3. Of 19 CID
+inventories, 18 completed and one was partial. All eight initial
+candidates still waited at a 231,578 ms active-success gap. The
+largest dispatch gap was 15,250 ms. These observations do not
+close Gate 0 or establish an acceptable deployment cost. All 186
+public content tests passed.

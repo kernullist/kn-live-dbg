@@ -928,7 +928,7 @@ bool KmonImageReadIntegrationSelfTest()
                 busy.ImageReadDrops.Snapshot().Total() == 1 && busy.CapturedImageReadSets.Size() == 0 &&
                 busy.ImageRetention.ReferenceHeld() == 64ull * 1024 * 1024, "reference-memory-pressure-is-counted-in-its-own-class");
         }
-        for (unsigned mode = 0; mode < 3; ++mode)
+        for (unsigned mode = 0; mode < 4; ++mode)
         {
             const auto missingOwner = std::make_unique<KernelMonitor>();
             auto& missing = *missingOwner;
@@ -941,16 +941,46 @@ bool KmonImageReadIntegrationSelfTest()
                 std::filesystem::create_directories(folder / L"image-references");
                 check(Write(folder / L"image-references" / (capture.Artifact->Sha256 + L".knblob"), {0x51}), "create-owned-corrupt-blob-control");
             }
-            if (mode == 2) { capture = {}; capture.CaptureStatus = L"retention_unavailable"; }
+            if (mode == 2)
+            {
+                capture = {};
+                capture.CaptureStatus = L"retention_unavailable";
+            }
+            if (mode == 3)
+            {
+                const auto emptyPath = root / L"empty-reference.bin";
+                std::ofstream emptyFile(emptyPath, std::ios::binary);
+                emptyFile.close();
+                ExecutableReferenceLease sourceLease;
+                const std::atomic<bool> stopRequested{false};
+                if (!check(!emptyFile.fail() && sourceLease.Open(emptyPath.wstring(), stopRequested), "open-owned-empty-reference"))
+                {
+                    throw std::runtime_error("empty file fixture");
+                }
+                capture = {};
+                sourceLease.Capture(&capture);
+            }
             const auto id = missing.QueueImageReadSet(set, identity, L"synthetic", Base, &capture);
             missing.RequestWriterStop(); missing.CaptureWriterLoop();
             std::wstring archive;
             const auto file = folder / L"image-reads" / (L"reads-" + std::to_wstring(missing.EvidenceCollectionEpoch.load()) +
                 L"-" + std::to_wstring(id) + L".knreads");
-            check(ReadAnalystSnapshot(file.wstring(), &archive, nullptr) && missing.ImageReadsWritten.load() == 1 &&
-                Text(Raw(Raw(archive, L"payload"), L"reference"), L"persistence") == (mode == 2 ? L"not_captured" : L"failed") &&
-                missing.ImageReferenceBlobsFailed.load() == (mode == 2 ? 0u : 1u) &&
-                missing.ImageReferencesMissing.load() == (mode == 2 ? 1u : 0u), "reference-gaps-preserve-raw-archive-without-replay-claim");
+            const bool saved = ReadAnalystSnapshot(file.wstring(), &archive, nullptr);
+            const auto recorded = Raw(Raw(archive, L"payload"), L"reference");
+            check(saved && missing.ImageReadsWritten.load() == 1 &&
+                Text(recorded, L"persistence") == (mode >= 2 ? L"not_captured" : L"failed") &&
+                missing.ImageReferenceBlobsFailed.load() == (mode >= 2 ? 0u : 1u) &&
+                missing.ImageReferencesMissing.load() == (mode >= 2 ? 1u : 0u), "reference-gaps-preserve-raw-archive-without-replay-claim");
+            if (mode >= 2)
+            {
+                const auto expected = mode == 2 ? L"" : L"stage=read status=empty_file file_bytes=0 limit_bytes=67108864 read_bytes=0";
+                check(Text(recorded, L"capture") == L"retention_unavailable" &&
+                    Raw(recorded, L"capture_failure") == mcpjson::Quote(expected) &&
+                    Raw(recorded, L"original_path") == L"\"\"" && Raw(recorded, L"original_file_identity") == L"\"\"" &&
+                    Raw(recorded, L"bytes") == L"0" && Raw(recorded, L"sha256") == L"\"\"" &&
+                    Raw(recorded, L"content_rechecked") == L"false" && Raw(recorded, L"content_stable") == L"false",
+                    "archive-separates-unexplained-and-measured-retention-failures");
+            }
             if (mode == 1)
             {
                 check(ContentHash::File((folder / L"image-references" / (capture.Artifact->Sha256 + L".knblob")).wstring()) ==

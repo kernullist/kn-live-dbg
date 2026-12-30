@@ -11049,6 +11049,26 @@ counts toward `denied`. After admission, check `estimate_limit`,
 The maximum estimate and maximum encoded payload use bytes. An
 absent breakdown gives no evidence for the cause of a drop.
 
+<a id="reference-retention-failures"></a>
+**Reference retention failures**
+
+For a verified private `.knreads` payload with
+`reference.capture=retention_unavailable`, inspect
+`reference.capture_failure`. The [content worker](ARCHITECTURE.md#asynchronous-image-reference-content-preparation)
+can prepare the comparison lease even when there is no snapshot.
+
+| Field | Interpretation |
+| --- | --- |
+| `stage`, `status` | Last retention operation and its failure, such as `lease_open` and `reopen_failed` |
+| `win32` | Decimal system error when available, or 995 for cancellation |
+| `file_bytes`, `limit_bytes`, `read_bytes` | Available after the size query. The limit is the smaller of the caller allowance and 64 MiB. The read count includes bytes returned by incomplete reads |
+| `final_bytes` | Size observed by the final check, when available |
+
+An empty or generic older message leaves the cause unknown. Keep
+`reference.persistence_failure` separate. No reference bytes, file
+identity or successful recheck can be inferred from the reason.
+See [controls and device results](VALIDATION.md#reference-retention-failures-on-2026-12-30).
+
 <a id="default-recording-rotation"></a>
 
 **Check the 100 MiB boundary**

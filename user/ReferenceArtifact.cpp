@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <new>
+#include <string_view>
 #include <winternl.h>
 
 namespace
@@ -426,14 +427,75 @@ bool ReferenceArtifact::OpenHandleCancelable(HANDLE file, std::wstring* error, c
 
 bool ReferenceArtifact::OpenHandleImpl(HANDLE file, std::wstring* error, size_t maximumBytes, const std::atomic<bool>* stop)
 {
-    if (error != nullptr) { *error = L"reference handle must identify a stable local regular file within the byte limit"; }
-    if (stop != nullptr && stop->load()) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
-    if (File != INVALID_HANDLE_VALUE || file == nullptr || file == INVALID_HANDLE_VALUE || GetFileType(file) != FILE_TYPE_DISK)
+    ResidentReadReceipt receipt;
+    bool opened = false;
+    do
     {
-        return false;
+        Stage(&receipt, L"input_check");
+        if (Cancelled(stop, &receipt))
+        {
+            break;
+        }
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            Failed(&receipt, L"already_open");
+            break;
+        }
+        if (!file || file == INVALID_HANDLE_VALUE)
+        {
+            Failed(&receipt, L"invalid_handle");
+            break;
+        }
+        SetLastError(ERROR_SUCCESS);
+        const auto type = GetFileType(file);
+        if (type != FILE_TYPE_DISK)
+        {
+            Failed(&receipt, L"not_disk_file", type == FILE_TYPE_UNKNOWN ? GetLastError() : ERROR_SUCCESS);
+            break;
+        }
+        Stage(&receipt, L"lease_open");
+        File = ReOpenFile(file, GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN);
+        if (File == INVALID_HANDLE_VALUE)
+        {
+            Failed(&receipt, L"reopen_failed", GetLastError());
+            break;
+        }
+        opened = Initialize(error, maximumBytes, stop, &receipt);
+    } while (false);
+
+    if (!opened)
+    {
+        // Keep the inherited-input receipt contract separate. Only fixed
+        // labels and measured numbers may enter the private archive.
+        const DWORD code = std::wstring_view(receipt.Status) == L"cancelled" ? ERROR_OPERATION_ABORTED : receipt.Win32Error;
+        if (error)
+        {
+            std::wstring detail = L"stage=";
+            detail += receipt.Stage;
+            detail += L" status=";
+            detail += receipt.Status;
+            if (code)
+            {
+                detail += L" win32=" + std::to_wstring(code);
+            }
+            if (receipt.FileBytes)
+            {
+                detail += L" file_bytes=" + std::to_wstring(*receipt.FileBytes) +
+                    L" limit_bytes=" + std::to_wstring((std::min)(maximumBytes, ReferenceArtifactMaxBytes)) +
+                    L" read_bytes=" + std::to_wstring(receipt.BytesRead);
+            }
+            if (receipt.FinalFileBytes)
+            {
+                detail += L" final_bytes=" + std::to_wstring(*receipt.FinalFileBytes);
+            }
+            *error = std::move(detail);
+        }
+        if (code)
+        {
+            SetLastError(code);
+        }
     }
-    File = ReOpenFile(file, GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN);
-    return Initialize(error, maximumBytes, stop);
+    return opened;
 }
 
 bool ReferenceArtifact::Initialize(std::wstring* error, size_t maximumBytes, const std::atomic<bool>* stop,

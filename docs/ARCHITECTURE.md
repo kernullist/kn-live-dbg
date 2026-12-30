@@ -15554,6 +15554,17 @@ remain distinct. A failed content attempt receives a five-second retry cooldown
 and cannot renew a prior target success. The cancellation-aware retention reader
 checks between read/hash chunks and publishes no partial snapshot.
 
+When the comparison has a source handle but retention fails, both
+the prepared and synchronous paths use the same file checks. The
+private read archive records the [failure detail](COMMAND_REFERENCE.md#reference-retention-failures)
+in `reference.capture_failure`. Take the reopen error before any
+metadata call. Use the original size query, read counters and final
+size check from this attempt. Never reopen a path to diagnose a
+failure. The text contains fixed labels and decimal values only.
+An unretained lease can still supply a comparison. It cannot
+supply immutable bytes for replay. Publication failures after
+capture have a separate field.
+
 `coverage.pipeline.image_content_preparation_json` uses the same private
 `kn.image_reference_preparation.v1` schema with `phase: content`. Its success
 scope is a prepared file lease, with separate retained-snapshot and unretained-

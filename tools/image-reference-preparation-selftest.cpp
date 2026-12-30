@@ -590,9 +590,36 @@ int wmain(int argc, wchar_t** argv)
             {
                 const auto file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
                 const std::unique_ptr<void, decltype(&CloseHandle)> owner(file == INVALID_HANDLE_VALUE ? nullptr : file, &CloseHandle);
-                std::atomic<bool> cancel{true}; ReferenceArtifact cancelled, ordinary;
-                check(owner && !cancelled.OpenHandleCancelable(file, nullptr, cancel) && !cancelled.Snapshot() &&
-                    ordinary.OpenHandle(file, nullptr) && ordinary.Snapshot(), "cancelled retention publishes no partial bytes and ordinary retention stays available");
+                std::atomic<bool> cancel{true};
+                std::wstring failure = path;
+                ReferenceArtifact cancelled, ordinary, capped;
+                check(owner && !cancelled.OpenHandleCancelable(file, &failure, cancel) &&
+                    GetLastError() == ERROR_OPERATION_ABORTED && !cancelled.Snapshot() &&
+                    failure == L"stage=input_check status=cancelled win32=995", "cancelled retention preserves its cause");
+                check(!cancelled.OpenHandleCancelable(file, nullptr, cancel) && GetLastError() == ERROR_OPERATION_ABORTED,
+                    "cancellation without diagnostics");
+                check(!ordinary.OpenHandle(nullptr, &failure) && failure == L"stage=input_check status=invalid_handle" &&
+                    !ordinary.OpenHandle(INVALID_HANDLE_VALUE, &failure) && failure == L"stage=input_check status=invalid_handle",
+                    "invalid inputs do not report stale system errors");
+                check(ordinary.OpenHandle(file, &failure) && failure.empty() && ordinary.Snapshot(),
+                    "successful retention clears the previous failure");
+                const auto retained = ordinary.Snapshot();
+                check(!ordinary.OpenHandle(file, &failure) && failure == L"stage=input_check status=already_open" &&
+                    ordinary.Snapshot() == retained, "a second open preserves the first lease");
+                LARGE_INTEGER size{};
+                check(GetFileSizeEx(file, &size) && size.QuadPart > 1 && !capped.OpenHandle(file, &failure, 1) &&
+                    !capped.Snapshot() && failure == L"stage=read status=size_limit_exceeded file_bytes=" +
+                        std::to_wstring(size.QuadPart) + L" limit_bytes=1 read_bytes=0", "report the effective caller limit");
+            }
+            {
+                const auto file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    nullptr, OPEN_EXISTING, 0, nullptr);
+                const std::unique_ptr<void, decltype(&CloseHandle)> owner(file == INVALID_HANDLE_VALUE ? nullptr : file, &CloseHandle);
+                ReferenceArtifact blocked;
+                std::wstring failure = path;
+                check(owner && !blocked.OpenHandle(file, &failure) && GetLastError() == ERROR_SHARING_VIOLATION &&
+                    failure == L"stage=lease_open status=reopen_failed win32=32" && !blocked.Snapshot(),
+                    "incompatible writer keeps the reopen error without the path");
             }
             stale();
             const auto aging = engine.Submit(work);
@@ -612,7 +639,9 @@ int wmain(int argc, wchar_t** argv)
             result = engine.Take(oversize.Id); snapshot = {};
             if (result && result->Value && result->Value->Content) { result->Value->Content->Capture(&snapshot); }
             check(result && result->Status == Engine::Outcome::Prepared && !snapshot.Artifact &&
-                snapshot.CaptureStatus == L"retention_unavailable", "oversized file preserves explicit unretained source lease");
+                snapshot.CaptureStatus == L"retention_unavailable" && !writable() &&
+                snapshot.Failure == L"stage=read status=size_limit_exceeded file_bytes=67108865 limit_bytes=67108864 read_bytes=0",
+                "oversized file preserves the unretained lease and bounded failure");
             if (result) { engine.Disposition(*result, true); }
             result.reset(); content = engine.Json();
             engine.RequestStop(); engine.Join();
@@ -620,6 +649,18 @@ int wmain(int argc, wchar_t** argv)
             engine.Reset();
             check(engine.IdleForHandoff(), "reset opens a fresh pool");
             check(engine.LastDeliveryForTest().Id == 0 && Text(engine.Json(), L"phase") == L"content" && Text(engine.Json(), L"resident") == L"0", "content mode survives owner reset");
+            {
+                const auto file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                    TRUNCATE_EXISTING, 0, nullptr);
+                check(file != INVALID_HANDLE_VALUE && CloseHandle(file), "empty reference fixture");
+                ExecutableReferenceLease empty;
+                std::atomic<bool> stop{false};
+                check(empty.Open(path, stop), "empty file still opens for comparison");
+                empty.Capture(&snapshot);
+                check(!snapshot.Artifact && snapshot.CaptureStatus == L"retention_unavailable" &&
+                    snapshot.Failure == L"stage=read status=empty_file file_bytes=0 limit_bytes=67108864 read_bytes=0",
+                    "zero measured bytes differ from a missing size");
+            }
             check(DeleteFileW(path) != FALSE, "all owned content handles released before fixture cleanup");
         }
         {
