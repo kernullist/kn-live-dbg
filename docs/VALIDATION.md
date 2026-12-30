@@ -39916,3 +39916,52 @@ its cursor changed or its clock went backwards. Thirteen additional
 rehashed changes failed. The Release candidate controls passed
 1,253 batches across 27 simulated sessions and 1,792 residence
 histories. The public-content suite passed 186 tests.
+
+## CID coverage across scans on 2026-12-30
+
+**Replay of actual device observations.** The [CID reader](COMMAND_REFERENCE.md#cid-coverage-across-scans)
+processed all 13,403 events from the [six phase recordings](#scan-phase-overlap-on-2026-12-30)
+using the retained digests and matching exports. No new device session
+was required. All six reconciled their attempt histories and costs.
+The first five returned 3. The short trial returned 0 for the recording,
+period and CID checks together. Adding initial revisits and the
+60,000 ms gap criterion returned 3 with the same CID result.
+
+| Trial | Operations | Batches | Complete CID | Partial hints | No inventory | Before CID | Stopped in CID | Retries | Recovered scans |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First probe | 13 | 12 | 12 | 0 | 1 | 0 | 0 | 3 | 3 |
+| Second probe | 17 | 16 | 15 | 1 | 1 | 0 | 0 | 4 | 2 |
+| Full rotation | 29 | 27 | 27 | 0 | 0 | 1 | 1 | 4 | 4 |
+| Bounded return | 20 | 18 | 16 | 2 | 0 | 2 | 0 | 7 | 3 |
+| Epoch correction | 17 | 15 | 15 | 0 | 0 | 0 | 2 | 2 | 2 |
+| Short job trial | 7 | 7 | 7 | 0 | 0 | 0 | 0 | 1 | 1 |
+| Total | 103 | 95 | 92 | 3 | 2 | 3 | 3 | 21 | 15 |
+
+The three partial scans published 71, 196 and 261 hints. All
+publications together counted 27,717 observations across scans.
+No distinct process total can be inferred. Setup was interrupted
+once by a deadline and twice by cancellation. In the epoch
+correction trial, the two interruptions were operations 6 and 17,
+outside the 15 completed batches. This explains why a zero count
+of incomplete batches can coexist with missing CID coverage.
+
+The collector recorded 5,951,565 requests for 57,536,309 bytes.
+The supplementary ledger charged 5,951,562 calls and 57,536,306
+bytes. The same number of transport attempts had explicit results.
+Three one-byte requests were stopped locally. The 21 failed
+requests include these local stops. Retry counts and failed
+request counts measure different events. The six traces had
+116 enumeration attempts and three interrupted setups.
+Review rejected 90 rehashed in-memory changes including incorrect
+collector IDs, transfer lengths, group counts, classifications, source
+epochs, stop flags and clock fields.
+
+**Simulation.** The Release run of `tools/validate-hidden-process.ps1`
+passed the original 19 CID pairs and 1,110 changed fields through
+the shared validator. A separate model covered 21 operations and
+16 batches, including three withheld observations, one local refusal
+and a recovered scan. The closed-file tests rejected 19 rehashed
+changes and reported missing history and mixed cost origins as
+unmatched. The larger suite passed 455 policy checks, 1,552
+scheduler checks, 1,253 batches across 27 simulated sessions and
+1,792 residence histories. All 186 public-content tests passed.

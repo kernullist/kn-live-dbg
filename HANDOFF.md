@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P01/P16 · 전체 검사 회차의 CID 수집과 전송 집계
+
+`00f48829`에서 이어갔다. [검증 결과](docs/VALIDATION.md#cid-coverage-across-scans-on-2026-12-30), [판독 명령](docs/COMMAND_REFERENCE.md#cid-coverage-across-scans)과 [분모와 비용](docs/ARCHITECTURE.md#cid-coverage-across-process-scans)을 참조한다.
+
+- **구현**은 `--require-recording`과 함께 `--require-cid`를 지정하면 모든 회차에 대해 수집·게시·재시도와 비용을 대조한다. 완료 배치의 CID 불완전 횟수는 기존 의미를 유지한다. 수집기별 비용을 분리할 수 없거나 이력이 빠지면 검증을 통과시키지 않는다.
+- **실제 장치 원본 재판독**은 6개 파일 13,403행에서 총 103회 중 95회가 배치에 도달했다. CID 완전 92회·부분 3회, 목록 미진입 2회·CID 호출 전 중단 3회·준비 중 중단 3회였다. 요청 5,951,565건 중 전송 5,951,562건과 전송 전 차단 3건을 대조했다. 재시도 21회 중 완전 수집으로 회복한 회차는 15개다. 짧은 시험만 CID 요구를 통과했고 최초 후보 재방문을 요구하면 6개 모두 미달이다. 새 장치 실행은 없었다.
+- **검증**은 원본 복사본의 변형 90건과 모의 기록 변형 19건을 거부했다. 기본 프로세스 검증, CID 19쌍·변형 1,110건과 별도 모의 21회, 공개 내용 시험 186건이 통과했다.
+
+### 재개 순서
+
+1. 보존 원본의 백그라운드 이미지 잔여 페이지, 작업별 커서와 마지막 진행 기록을 독립 대조한다. 순회 완료, 바이트 검증, 게시와 보존을 구분한다.
+2. 일반 후보 첫 성공·재방문과 일부 CID 미수집이 남았다. [두 번의 보호 종료](docs/VALIDATION.md#fixed-job-rotation-on-2026-12-30) 이후 대규모 시험은 자원 여유를 확인하고 진행한다. 연결 교체, 100 MiB 자연 교체·슬롯 재사용, ASan 초기화 실패도 미검증이다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 운영·독립 평가를 이어간다. Gate 0은 진행 중이다.
+
 ## 2026-12-30 · Gate 0 P01/P16 · 첫 콜백과 마지막 드라이버 검사 전후 대기
 
 `41896198`에서 이어갔다. [시간 판독](docs/COMMAND_REFERENCE.md#scan-phase-overlap), [실제 원본별 표](docs/VALIDATION.md#scan-phase-overlap-on-2026-12-30)와 [시계 조건](docs/ARCHITECTURE.md#process-waits-across-two-discovery-phases)을 참조한다.

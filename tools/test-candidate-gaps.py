@@ -1404,8 +1404,95 @@ def schedule_controls(run, case, end, skipped):
     print(f"Simulated discovery timing passed: {n} scans, {len(changes)} scheduler disagreements detected")
 
 
+def cid_recording_controls(run, source):
+    rows = deepcopy(source)
+    for i, row in enumerate(rows[:-3]):
+        fields = row["evidence"]
+        inventory = json.loads(fields["inventory_queries_json"])
+        collector = inventory["collectors"][3]
+        complete = dict(sequence=1, outcome="complete", reads=dict(requests=2, requested_bytes=16, failed=0),
+                        classification=dict(nonempty_visited=3, processes=2, threads=1, unclassified=0, system_seen=True))
+        attempts = [complete]
+        if i == 1:
+            complete.update(sequence=2, reads=dict(requests=1, requested_bytes=8, failed=0))
+            attempts.insert(0, dict(sequence=1, outcome="snapshot_changed", classification=None,
+                                    reads=dict(requests=1, requested_bytes=8, failed=0)))
+        obs = dict(schema="kn.process_cid_attempts.v1", scope="collector_reader", maximum_attempts=3,
+                   setup="ready", setup_reads=dict(requests=0, requested_bytes=0, failed=0), attempts=attempts,
+                   total_reads=dict(requests=2, requested_bytes=16, failed=0))
+        collector.update(id=4, scope="collector_only", start_ms="10", end_ms=str(10 + i),
+                         call_count=0, last_call=None, close=None, calls=None, cid_attempts=obs)
+        fields["inventory_queries_json"] = json.dumps(inventory)
+        budget = json.loads(fields["process_budget_json"])
+        budget["groups"][2].update(calls=2, bytes=16)
+        budget.update(total_calls=7, max_calls=8, charged_bytes=56)
+        fields["process_budget_json"] = json.dumps(budget)
+        extra = json.loads(fields["supplement_reads_json"])
+        ok = dict(id=1, count=2, kind="cid", invoked=True, accepted=True, state="complete", rejection="",
+                  source_epoch=extra["connection_epoch"], cancellation_observed=False, operation_deadline_exceeded=False,
+                  transport_win32=0, transport_succeeded=True, backend_copy_attempted=True,
+                  status=0, validation_reason="", transferred_bytes=8)
+        extra.update(call_limit=131071, byte_limit=16 << 20, charged_calls=2, charged_bytes=16, recorded=2,
+                     invoked=2, accepted=2, lookups=0, undescribed=0, stopped="", outcomes=[ok])
+        fields["supplement_reads_json"] = json.dumps(extra)
+
+    def raw(items):
+        return b"".join(json.dumps(row).encode() + b"\n" for row in items)
+
+    def read(items, code):
+        data = raw(items)
+        return run(data, code, recording=hashlib.sha256(data).hexdigest(), cid=True)
+
+    data = raw(rows)
+    run(data, 2, cid=True)
+    assert "cid" not in run(data, 0, recording=hashlib.sha256(data).hexdigest())
+    summary = read(rows, 0)["cid"]
+    assert summary["matched"] and summary["passed"] and summary["max_collector_ms"] == 2
+    assert summary["complete"] == summary["published"] == summary["operations"] == 3
+    assert summary["attempts"] == 4 and summary["retries"] == summary["recovered"] == 1
+    assert summary["known_transports"] == summary["matched_calls"] == summary["requests"] == 6
+
+    def changed(section, path, value):
+        copy = deepcopy(rows)
+        fields = copy[1]["evidence"]
+        obj = field = json.loads(fields[section])
+        for k in path[:-1]:
+            obj = obj[k]
+        if value == "remove":
+            del obj[path[-1]]
+        else:
+            obj[path[-1]] = value
+        fields[section] = json.dumps(field)
+        return copy
+
+    inv, extra = "inventory_queries_json", "supplement_reads_json"
+    history = ("collectors", 3, "cid_attempts")
+    group = ("outcomes", 0)
+    missing = read(changed(inv, history, "remove"), 3)["cid"]
+    assert missing["missing_history"] == 1 and not missing["matched"]
+    shared = read(changed(extra, group + ("kind",), "handle_owners"), 3)["cid"]
+    assert shared["unmatched_reads"] == 1 and not shared["matched"]
+    changes = ((inv, history + ("attempts", 1, "sequence"), 1),
+               (inv, history + ("total_reads", "failed"), 1),
+               (inv, history + ("attempts", 1, "classification", "system_seen"), False),
+               (inv, ("collectors", 3, "id"), 3), (inv, ("collectors", 3, "end_ms"), "9"),
+               (inv, ("collectors", 3, "start_ms"), "010"), (extra, ("recorded",), 1),
+               (extra, ("accepted",), 1), (extra, ("undescribed",), 1), (extra, ("call_limit",), 131072),
+               (extra, group + ("source_epoch",), "100"), (extra, group + ("transport_succeeded",), 1),
+               (extra, group + ("accepted",), 1), (extra, group + ("status",), False),
+               (extra, group + ("backend_copy_attempted",), False), (extra, group + ("count",), 3),
+               (extra, group + ("transferred_bytes",), 7), (extra, group + ("transferred_bytes",), 9),
+               (extra, group + ("rejection",), "deadline"))
+    for args in changes:
+        copy = raw(changed(*args))
+        reject(lambda: API["read_parts"]([(io.BytesIO(copy), len(copy), hashlib.sha256(copy).hexdigest())],
+                                         None, False, False, False, require_cid=True))
+    print(f"Simulated CID recording passed, {len(changes)} rehashed changes rejected")
+
+
 def recording_controls(run, case, end):
     rows = native_rows(case, end)
+    cid_recording_controls(run, rows)
     epoch = json.loads(rows[1]["evidence"]["process_reads_json"])["connection_epoch"]
 
     def encode(items):
@@ -1543,7 +1630,7 @@ def cli(steady, churn, failed, controls, distribution):
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
         def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False, recording=None,
-                next_logs=(), period=None, default_rotation=False, phases=False):
+                next_logs=(), period=None, default_rotation=False, phases=False, cid=False):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
@@ -1560,6 +1647,8 @@ def cli(steady, churn, failed, controls, distribution):
                 args += ["--require-scan-period-ms", str(period)]
             if phases:
                 args.append("--require-scan-phases")
+            if cid:
+                args.append("--require-cid")
             if default_rotation:
                 args.append("--require-default-rotation")
             whole = hashlib.sha256(raw)

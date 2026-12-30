@@ -2,14 +2,13 @@
 import argparse
 import copy
 import json
+import runpy
 import subprocess
 from pathlib import Path
 
-SETUP = ("directory_layout", "table_layout", "process_layout", "type_layout", "entry_geometry", "type_metadata")
-BEFORE = ("anchor_unavailable", "snapshot_unavailable", "snapshot_check_unavailable", "snapshot_changed", "no_slots")
-DURING = ("slot_overflow", "pointer_decode", "object_type", "process_identity", "thread_identity",
-          "entry_check_unavailable", "entry_changed")
-AFTER = ("final_check_unavailable", "final_changed", "membership_incomplete", "complete")
+API = runpy.run_path(str(Path(__file__).with_name("process_cid_coverage.py")))
+SETUP, DURING = API["SETUP"], API["DURING"]
+check, same, reads, verify = (API[name] for name in ("check", "same", "reads", "verify"))
 CASES = [
     (None, (), "deadline"),
     *((name, (), "") for name in SETUP),
@@ -33,83 +32,6 @@ def distinct(items):
     if len(value) != len(items):
         raise ValueError("duplicate key")
     return value
-
-
-def check(condition, label):
-    if not condition:
-        raise ValueError(label)
-
-
-def same(actual, expected, label):
-    check(json.dumps(actual, sort_keys=True, allow_nan=False) ==
-          json.dumps(expected, sort_keys=True, allow_nan=False), label)
-
-
-def number(value):
-    check(type(value) is int and 0 <= value < 2**64, "unsigned count")
-    return value
-
-
-def reads(values):
-    keys = ("requests", "requested_bytes", "failed")
-    check(set(values) == set(keys), "reader fields")
-    result = [number(values[k]) for k in keys]
-    check(result[2] <= result[0] and (result[0] or not result[1]), "reader failures")
-    return result
-
-
-def verify(row):
-    same([row["source"], row["scope"], row["phase"], row["call_count"], row["last_call"], row["close"]],
-         ["cid", "collector_only", "discovery", 0, None, None], "collector boundary")
-    check(int(row["start_ms"]) <= int(row["end_ms"]), "interval")
-    stopped = row["stopped"]
-    check(type(stopped) is str, "stop reason")
-    completed = False
-    observed = 0
-    succeeded = None
-    reason = ""
-    if "cid_attempts" not in row:
-        check(bool(stopped), "missing CID observation")
-    else:
-        obs = row["cid_attempts"]
-        check(set(obs) == {"schema", "scope", "maximum_attempts", "setup", "setup_reads", "attempts", "total_reads"},
-              "CID fields")
-        same([obs["schema"], obs["scope"], obs["maximum_attempts"]],
-             ["kn.process_cid_attempts.v1", "collector_reader", 3], "scope")
-        attempts = obs["attempts"]
-        check(type(attempts) is list and len(attempts) <= 3, "attempt bound")
-        check(obs["setup"] in SETUP + ("ready",) and bool(attempts) == (obs["setup"] == "ready"), "setup")
-        totals = reads(obs["setup_reads"])
-        for index, attempt in enumerate(attempts, 1):
-            check(set(attempt) == {"sequence", "outcome", "reads", "classification"}, "attempt fields")
-            same(attempt["sequence"], index, "attempt order")
-            totals = [a + b for a, b in zip(totals, reads(attempt["reads"]))]
-            outcome = attempt["outcome"]
-            check(outcome in BEFORE + DURING + AFTER, "outcome")
-            if outcome in ("complete", "anchor_unavailable"):
-                check(index == len(attempts), "terminal outcome")
-            counts = attempt["classification"]
-            observed = 0
-            if outcome in BEFORE:
-                check(counts is None, "classification not started")
-                continue
-            check(type(counts) is dict and set(counts) ==
-                  {"nonempty_visited", "processes", "threads", "unclassified", "system_seen"}, "classification")
-            process, thread, other = (number(counts[k]) for k in ("processes", "threads", "unclassified"))
-            system = counts["system_seen"]
-            check(type(system) is bool and process >= int(system), "system")
-            check(process + thread + other == number(counts["nonempty_visited"]), "entry conservation")
-            check(other == int(outcome in DURING), "first unclassified entry")
-            observed = process - int(system)
-            completed = outcome == "complete"
-            if completed or outcome == "membership_incomplete":
-                check(completed == bool(system and thread), "membership")
-        same(reads(obs["total_reads"]), totals, "reader totals")
-        succeeded = completed or bool(observed)
-        reason = "" if completed else ("partial" if succeeded else "collector_failed")
-    same([row[k] for k in ("collector_succeeded", "collector_complete", "complete", "observed", "published", "reason")],
-         [succeeded, None if succeeded is None else completed, completed and not stopped,
-          observed, 0 if stopped else observed, reason], "publication")
 
 
 def fixture(row, case):
@@ -177,6 +99,56 @@ def mutations(row, case):
     return count
 
 
+def coverage(records):
+    ledger = API["CidCoverage"]()
+    ledger.add(None, None, dict(stopped="deadline", groups=[{}, {}, dict(calls=0)]), 0)
+
+    def group(i, length, accepted):
+        return dict(id=i, kind="cid", count=1, invoked=True, accepted=accepted, source_epoch="5",
+                    transport_win32=0, transport_succeeded=True, backend_copy_attempted=True,
+                    operation_deadline_exceeded=False, cancellation_observed=False, validation_reason="",
+                    state="complete" if accepted else "read_failed", rejection="" if accepted else "not_exact",
+                    transferred_bytes=length if accepted else 0, status=0 if accepted else 1)
+
+    def supplement(items, charged):
+        return dict(connection_epoch="5", outcomes=items, accepted=sum(x["accepted"] for x in items),
+                    invoked=sum(x["invoked"] for x in items), recorded=len(items), refused=0,
+                    charged_calls=sum(x["invoked"] for x in items), charged_bytes=charged,
+                    call_limit=131071, byte_limit=16 << 20, lookups=0, undescribed=0, stopped="")
+
+    for i, case in enumerate(CASES):
+        row = dict(records[2 * i]["collectors"][0], id=4, calls=None)
+        extra = None
+        if "cid_attempts" in row:
+            requests, charged, failures = reads(row["cid_attempts"]["total_reads"])
+            if requests:
+                # Match the aggregate counts, independently of actual transport.
+                items = [group(j + 1, charged // requests, j >= failures) for j in range(requests)]
+                extra = supplement(items, charged)
+        ledger.add(dict(collectors=[{}, {}, {}, row]), extra,
+                   dict(stopped=case[2], groups=[{}, {}, dict(calls=0)]), int(not case[2]))
+
+    denied = dict(group(1, 1, False), invoked=False, state="skipped", rejection="cancelled",
+                  source_epoch="0", cancellation_observed=True, transferred_bytes=None,
+                  transport_win32=None, transport_succeeded=None, backend_copy_attempted=None,
+                  side_effects_possible=False)
+    extra = supplement([denied], 0)
+    extra.update(stopped="cancelled")
+    row = copy.deepcopy(records[12]["collectors"][0])
+    row.update(id=4, calls=None, stopped="cancelled")
+    for key in ("setup_reads", "total_reads"):
+        row["cid_attempts"][key].update(requests=1, requested_bytes=1, failed=1)
+    ledger.add(dict(collectors=[{}, {}, {}, row]), extra, dict(stopped="cancelled"), 0)
+    batches = dict(batch_rows=16, incomplete_sources=dict(cid_table=14),
+                   collectors=dict(cid=dict(observed=11, published=8, withheld=3)))
+    result = ledger.finish(batches, dict(operations=21, matched=True))
+    same([result[k] for k in ("no_inventory", "not_called", "complete", "partial", "failed", "stopped",
+                              "uncharged_requests", "recovered", "matched", "passed")],
+         [1, 1, 2, 3, 11, 3, 1, 1, True, False], "CID across all process attempts")
+    same(result["known_transports"], result["requests"] - 1, "summary transports")
+    print("Simulated CID coverage passed across 21 operations and 16 batches")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, required=True)
@@ -202,6 +174,7 @@ def main():
             raise AssertionError("accepted unknown enums")
         fixture(row, CASES[i])
         rejected += mutations(row, CASES[i])
+    coverage(records)
     print(f"CID collector controls passed: {len(CASES)} pairs, unknown enums, {rejected} rejected changes")
 
 

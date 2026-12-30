@@ -350,6 +350,16 @@ reverse two, or change a start tick to alter the integral. Expect 3 for
 the omission and 1 for each inconsistency. Compare [controlled and device
 results](VALIDATION.md#candidate-batch-replay-on-2026-12-29).
 
+Run the [CID check](COMMAND_REFERENCE.md#cid-coverage-across-scans)
+with and without the initial revisit requirement. Reconcile all scans,
+including those that stopped before returning a candidate batch.
+Compare rejected requests, charged calls and recorded transport results.
+Confirm that retries preserve the earlier failed attempt and that a
+stopped collector cannot publish its observed hints. Check a missing
+history and a mixed-origin summary separately. Repeat the [closed-log
+controls](VALIDATION.md#cid-coverage-across-scans-on-2026-12-30)
+with a changed status count and altered transfer lengths.
+
 Repeat with `--require-outcomes` alone and with the revisit requirement.
 Compare the [decision counts](VALIDATION.md#candidate-boundary-outcomes-on-2026-12-29)
 with both lifetime samples in the controlled fixture. Check exit time

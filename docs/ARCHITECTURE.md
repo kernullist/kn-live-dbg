@@ -3800,6 +3800,30 @@ it and is withheld on a scan stop. These [progress records](COMMAND_REFERENCE.md
 contain counts and outcomes without slot values, addresses or PIDs.
 They do not prove simultaneous membership or a process lifetime.
 
+### CID coverage across process scans
+
+The [closed-log reader](COMMAND_REFERENCE.md#cid-coverage-across-scans)
+and the collector fixtures share the [attempt checks](../tools/process_cid_coverage.py).
+The reader keeps one denominator for every process operation, even
+when no candidate batch was possible. The batch counters retain their
+existing meaning. A scan can end before inventory collection, before
+the CID call, during setup or after a partial enumeration. Account for
+each operation once. Separately count attempts after the first and
+operations that became complete after a retry.
+
+The request total includes local refusals. A full breakdown with
+only CID groups must conserve recorded plus refused requests, accepted
+results, failed requests and charged calls. Each admitted request
+costs between one and 4,096 bytes. Subtract known complete lengths
+from the charged bytes and bound the residual using the remaining
+calls. A transport result identifies a submission even if the read
+failed. A local refusal cannot supply one. Keep a missing attempt
+history or an abbreviated or mixed cost summary visible. Aggregate
+publication counts sum per-scan PID counts and can include repeated
+observations. Only compare collector start and end in the collector's
+own clock domain. [Replay results](VALIDATION.md#cid-coverage-across-scans-on-2026-12-30)
+show how a batch-only denominator misses interrupted attempts.
+
 ### Memory reads inside process inventories
 
 During the cross-view scan the CID collector receives the

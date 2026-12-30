@@ -10819,6 +10819,41 @@ They stay null until the last member qualifies. `deferred` sums
 per-round deferrals. `unattempted` counts distinct children still
 without an attempt at cutoff.
 
+<a id="cid-coverage-across-scans"></a>
+
+**Check CID coverage for all process operations**
+
+```powershell
+python -I -B tools/analyze-candidate-gaps.py --live-log $log --require-recording $savedSha256 --require-cid
+```
+
+Use the digest retained at capture. The check also works with
+`--next-log` and `--require-scan-period-ms`. The optional `cid`
+result preserves both `operations` and `batches`. Add the following
+counts to recover `operations`.
+
+| Field | Meaning |
+| --- | --- |
+| `no_inventory` | The scan stopped before discovery returned inventories |
+| `not_called` | A collector record exists but the stop preceded the CID call |
+| `missing_history` | A collector ran without the required attempt history |
+| `stopped` | The collector started and its result was withheld on a stop |
+| `complete` | Complete CID publication |
+| `partial` | Some hints were published from an incomplete collection |
+| `failed` | An incomplete collection returned no hints and no stop was recorded |
+
+`attempts` and `retries` count individual attempts. `recovered`
+counts operations that finished complete after retry. Read
+`matched_calls` and `matched_bytes` only for the operations whose
+supplementary costs could be reconciled. `known_transports` counts
+explicit CID transport results, including failures. A missing history
+or unassignable cost prevents `matched`. `passed` additionally
+requires complete CID publication for every operation. The command
+still requires the recording checks to pass. An unmet requirement
+returns 3 with the report. Contradictory evidence returns 1 and a
+missing required option returns 2. See the [device replay](VALIDATION.md#cid-coverage-across-scans-on-2026-12-30)
+for a file with complete CID coverage and no successful initial revisit.
+
 <a id="default-recording-rotation"></a>
 
 **Check the 100 MiB boundary**
