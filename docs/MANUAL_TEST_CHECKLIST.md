@@ -398,6 +398,16 @@ and introduce a nonzero peak with no corresponding rejection. Require
 an inconsistent record to fail. Keep prior logs without the field
 readable and leave their specific causes unknown.
 
+For the [recorded range limit](VALIDATION.md#recorded-image-range-limit-on-2026-12-30),
+run `--self-test all` and check the `kmon.image_reads` result. Include
+clean contiguous pages, a changed last page with fallback, and a
+change on each page. Compare ordinals and range boundaries across
+turns. Confirm one reference blob, a closed journal, full replay and
+the exact changed byte count. For real recordings check the new
+archive range counts against their recipes and manifest entries.
+Report missing references, unknown tails and elapsed progress even
+when the queue dropped nothing. Replay at least one pre-limit slice.
+
 Repeat with `--require-outcomes` alone and with the revisit requirement.
 Compare the [decision counts](VALIDATION.md#candidate-boundary-outcomes-on-2026-12-29)
 with both lifetime samples in the controlled fixture. Check exit time

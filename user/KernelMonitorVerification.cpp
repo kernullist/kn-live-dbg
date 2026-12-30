@@ -20,6 +20,12 @@
 
 namespace
 {
+    // A coalesced coverage row still retains both hex strings per page.
+    // Use half the recipe's result allowance for the two byte strings.
+    // Receipts, extra reads and final encoding keep their own checks.
+    constexpr size_t RecordedRangeLimit = (ImageRecipeMaxBytes / 2) / 2 / (2 * 2 * 4096);
+    static_assert(RecordedRangeLimit > 0);
+
     ProcessObservationSource OpenImageSweepSource(ObservedProcessHandle& owner, const AddressSpaceDescriptor& space)
     {
         const HANDLE process = owner.OpenForVmReadOrLimitedQuery();
@@ -707,7 +713,8 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
     };
     ExecutableSweepReference capturedReference;
     ExecutableSliceTrace slice;
-    const auto pages = AdvanceExecutableSweep(path, work->Reference, base, observedReader, pageBudget, now, &work->Sweep, (std::min)(budgetMs, KmonImageTurnBudgetMs),
+    const auto ranges = router ? (std::min)(pageBudget, RecordedRangeLimit) : pageBudget;
+    const auto pages = AdvanceExecutableSweep(path, work->Reference, base, observedReader, ranges, now, &work->Sweep, (std::min)(budgetMs, KmonImageTurnBudgetMs),
         router == nullptr ? nullptr : &capturedReference, router == nullptr ? nullptr : &slice, &timing, turnStarted, preparedContent.get());
     // The publication queue shares immutable bytes, never the source lease.
     preparedContent.reset();

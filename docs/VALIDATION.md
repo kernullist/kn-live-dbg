@@ -40281,3 +40281,72 @@ The fault cases for exceptions and archive hashing ran as reader
 controls only. The record-event check covered 27,074 controls and
 27,185 replay checks. The process tests rejected 93 rehashed image
 variants. All 186 public-content tests passed.
+
+## Recorded image range limit on 2026-12-30
+
+**Review and synthetic controls.** The first limit of 64 ranges failed
+eight checks. Two hex strings for each of 64 full pages already occupy
+the entire 1 MiB comparison-result allowance, leaving no space for
+metadata. The [recording path](ARCHITECTURE.md#original-kmon-slice-replay)
+now caps new routed comparisons at 32 ranges before reading. The input
+and output byte checks, native request budget, queue limits and class
+budgets are unchanged. This prevents the observed long single-slice
+run without guaranteeing publication of every possible input.
+
+The final x64 Release build ran `--self-test all` twice. Both runs passed
+all 194 image read checks, including these new constructed PE cases.
+
+| Case | Executable pages | Compared bytes | Changed bytes |
+| --- | ---: | ---: | ---: |
+| Contiguous clean pages | 225 | 921,600 | 0 |
+| Partial primary reads, fallback and last page changed | 65 | 266,240 | 1 |
+| Partial primary reads, fallback and every page changed | 32 | 131,072 | 32 |
+
+The test drained each item through the real persistence path before
+the next comparison. It checked the smaller three-range request,
+contiguous ordinals, the exact next range, first-difference priority,
+one shared reference and journal closure. All three complete sweeps
+reproduced the original claims after discarding the synthetic target
+bytes. There was no further target call. Queue pressure remains a
+separate [drop control](#image-read-drop-stages-on-2026-12-30).
+Both runs passed the 27,074 record-event controls, eight image coverage
+checks and 31 discovery checks. The rebuilt offline CLI reproduced
+the preceding device session's 30 slice and 12 sweep assessments,
+including 21 old slices larger than the new acquisition limit.
+The previous missing-input manifest still failed replay.
+
+**New device session.** Repeated the background fixture with the
+same source and test-signed driver on build 28000. The new worker
+linked the updated Release objects. VBS was running and the WDK
+test signer matched. The signature query again reported `UnknownError`.
+The active window was 242,782 ms and shutdown took 4,484 ms. The
+private EFS log and ring export agreed on 1,385 consecutive events,
+9,731,341 bytes and SHA-256. There were no lost events or rotations.
+The service stopped and was deleted. Independent driver, process
+and CLR session checks were clear.
+
+All 37 attempts held tickets and published raw archives. There were
+no drops, admission refusals or missing ordinals. The gap class peaked
+at two tickets and recorded 3,640,810 raw bytes and 1,943,786 recipe
+bytes. The largest estimate, archive and recipe measured 316,752,
+339,433 and 113,662 bytes respectively. Checked every range count
+against the 32-range limit, its manifest and each available recipe.
+The 4,830-range sweep published ordinals 1 through 10, covering ranges
+0 through 319 with no holes. All ten lacked a retained reference and
+had no eligible recipe. The prior trial recorded 1,028 ranges from
+that size of sweep with a missing prefix. The two runs differed in
+duration and scheduling. Neither establishes a throughput gain.
+At this cap 4,830 ranges require at least 151 turns. A complete
+traversal and retention within the class budgets remain unverified.
+
+**Separate offline results.** The closed journal verified 56 segments
+and 92 paths. All 83 image files matched the recorded sizes and hashes
+and remained unchanged after replay. Of 11 manifests, eight were
+terminal and three closed with unfinished work. All 27 recipes and
+10 manifests reproduced their claims and passed the independent policy
+check. Two successful replays had unknown tails. The remaining manifest
+failed with `slice_recipe_not_published`. The 3,121,152 requested recipe
+bytes were unreadable and no whole comparison completed. Publication
+accounting matched with exit 3. The recording included 19 scans and
+18 complete CID batches. All 18 ordinary initial candidates still
+waited for a first success at 236,563 ms. This trial leaves Gate 0 open.

@@ -99,20 +99,24 @@ namespace
         std::copy(disk.begin() + 0x400, disk.end(), memory->begin() + 0x1000);
         return disk;
     }
-    std::vector<uint8_t> TwoPageFixture(const std::vector<uint8_t>& disk, std::vector<uint8_t>& memory)
+    std::vector<uint8_t> MultiPageFixture(const std::vector<uint8_t>& disk, std::vector<uint8_t>& memory, uint32_t pages)
     {
-        auto twoDisk = disk;
-        twoDisk.resize(0x2400, 0x90);
-        uint32_t size = 0x3000;
-        std::memcpy(twoDisk.data() + 0x80 + offsetof(IMAGE_NT_HEADERS64, OptionalHeader.SizeOfImage), &size, sizeof(size));
-        size = 0x2000;
+        if (pages < 2 || pages > 1024)
+        {
+            throw std::invalid_argument("invalid fixture length");
+        }
+        auto expanded = disk;
+        const uint32_t sectionBytes = pages * 4096;
+        const uint32_t imageBytes = sectionBytes + 4096;
+        expanded.resize(sectionBytes + 0x400, 0x90);
+        std::memcpy(expanded.data() + 0x80 + offsetof(IMAGE_NT_HEADERS64, OptionalHeader.SizeOfImage), &imageBytes, sizeof(imageBytes));
         const size_t section = 0x80 + sizeof(IMAGE_NT_HEADERS64);
-        std::memcpy(twoDisk.data() + section + offsetof(IMAGE_SECTION_HEADER, Misc.VirtualSize), &size, sizeof(size));
-        std::memcpy(twoDisk.data() + section + offsetof(IMAGE_SECTION_HEADER, SizeOfRawData), &size, sizeof(size));
-        memory.assign(0x3000, 0);
-        std::copy(twoDisk.begin(), twoDisk.begin() + 0x400, memory.begin());
-        std::copy(twoDisk.begin() + 0x400, twoDisk.end(), memory.begin() + 0x1000);
-        return twoDisk;
+        std::memcpy(expanded.data() + section + offsetof(IMAGE_SECTION_HEADER, Misc.VirtualSize), &sectionBytes, sizeof(sectionBytes));
+        std::memcpy(expanded.data() + section + offsetof(IMAGE_SECTION_HEADER, SizeOfRawData), &sectionBytes, sizeof(sectionBytes));
+        memory.assign(imageBytes, 0);
+        std::copy(expanded.begin(), expanded.begin() + 0x400, memory.begin());
+        std::copy(expanded.begin() + 0x400, expanded.end(), memory.begin() + 0x1000);
+        return expanded;
     }
     bool Write(const std::filesystem::path& path, const std::vector<uint8_t>& bytes)
     {
@@ -532,7 +536,7 @@ bool KmonImageReadIntegrationSelfTest()
         {
             // Two actual KMON scheduling turns share one sweep, without a
             // second acquisition after either original comparison.
-            auto twoDisk = TwoPageFixture(disk, secondary.Bytes);
+            auto twoDisk = MultiPageFixture(disk, secondary.Bytes, 2);
             const auto twoPath = root / L"two-pages.exe";
             check(Write(twoPath, twoDisk), "multi-slice-owned-reference");
             secondary.PageReads = 0;
@@ -598,6 +602,97 @@ bool KmonImageReadIntegrationSelfTest()
                 std::count_if(multiplePage.Nodes.begin(), multiplePage.Nodes.end(), [](const auto& node)
                     { return node.Kind == L"executable_range_comparison" && node.State == L"matches_retained_reference"; }) == 2,
                 "actual-kmon-multiple-slices-have-separate-qualified-range-graph-nodes");
+        }
+        for (const uint32_t changes : {0u, 1u, 32u})
+        {
+            // The clean run alone exceeds 2 MiB with one receipt per page.
+            // Exercise confirmation on the last page and on every page.
+            const bool fallback = changes != 0;
+            const uint32_t count = changes == 32 ? 32 : fallback ? 65 : 225;
+            const auto name = L"large-pages-" + std::to_wstring(changes);
+            const auto largePath = root / (name + L".exe");
+            const auto folder = root / name;
+            Source largeSource(L"synthetic:large");
+            const auto fileBytes = MultiPageFixture(disk, largeSource.Bytes, count);
+            if (!Write(largePath, fileBytes))
+            {
+                throw std::runtime_error("large fixture write failed");
+            }
+            for (uint32_t i = 0; i < changes; ++i)
+            {
+                largeSource.Bytes[largeSource.Bytes.size() - 1 - 4096 * i] ^= 1;
+            }
+            auto route = routing;
+            route.Primary = fallback ? &primary : &largeSource;
+            route.AllowFallback = fallback;
+            route.Fallback = [&]() -> IObservationSource*
+            {
+                return &largeSource;
+            };
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& trial = *owner;
+            trial.Options.LogDirectory = folder.wstring();
+            uint32_t next = 0;
+            uint64_t ordinal = 0;
+            std::wstring sweepId;
+            while (next < count)
+            {
+                const size_t requested = changes == 1 && !next ? 3 : 1024;
+                const auto result = KmonImageTestAccess::Scan(trial, largePath.wstring(), Base, identity, {}, requested, &route);
+                KernelMonitor::CapturedImageReads item;
+                if (!check(trial.CapturedImageReadSets.Pop(&item) && item.Sweep && item.Retention,
+                    "one-ticket-per-recorded-slice"))
+                {
+                    break;
+                }
+                const auto& current = item.Sweep->Slice;
+                if (!ordinal)
+                {
+                    sweepId = item.Sweep->Sweep.SweepId;
+                }
+                ++ordinal;
+                if (!check(!sweepId.empty() && item.Sweep->Sweep.SweepId == sweepId && current.Ordinal == ordinal &&
+                    current.StartRange == next && current.RangeCount > 0 && current.RangeCount <= 32 &&
+                    current.RangeCount <= requested && current.RangeCount <= count - next,
+                    "recording-resumes-at-the-next-unread-range"))
+                {
+                    break;
+                }
+                next += current.RangeCount;
+                const bool terminal = next == count;
+                const bool difference = next > count - changes;
+                check(current.Terminal == terminal && current.TraversalComplete == terminal &&
+                    result == (difference ? CodeOwnership::OwnedModified :
+                        terminal ? CodeOwnership::OwnedVerified : CodeOwnership::OwnedUnverified) &&
+                    item.Retention->Class == (difference ? ImageRetentionClass::FirstDifference : ImageRetentionClass::Routine),
+                    "recorded-slice-retains-terminal-and-difference-priority");
+                check(!item.Json.empty() && !item.SliceJson.empty() &&
+                    mcpjson::WideToUtf8(item.Json).size() <= EvidenceBundleMaxJsonBytes &&
+                    mcpjson::WideToUtf8(item.SliceJson).size() <= ImageRecipeMaxBytes,
+                    "large-slice-raw-and-recipe-fit-existing-file-limits");
+                trial.PersistImageReadSet(item);
+            }
+            trial.RequestWriterStop();
+            trial.CaptureWriterLoop();
+            check(next == count && ordinal >= (count + 31) / 32 && !trial.ImageReadDrops.Snapshot().Total() &&
+                trial.ImageReadsWritten.load() == ordinal && trial.ImageSlicesWritten.load() == ordinal &&
+                trial.ImageJournalReadsCommitted.load() == ordinal && trial.ImageJournalSweepsCommitted.load() == 1 &&
+                trial.ImageReferenceBlobsCreated.load() == 1 && trial.ImageReferenceBlobsReused.load() + 1 == ordinal &&
+                trial.ImageJournalClosed.load() && !trial.ImageRetention.ReferenceHeld(),
+                "all-recorded-ranges-committed-with-one-reference-and-no-held-ticket");
+            const auto recordedCalls = largeSource.Calls.size();
+            largeSource.Bytes.clear();
+            const auto closed = RecoverEvidenceJournal((folder / L"collections" /
+                std::to_wstring(trial.EvidenceCollectionEpoch.load())).wstring());
+            if (check(closed.Closed && closed.SweepPaths.size() == 1, "bounded-sweep-journal-recovered"))
+            {
+                const auto report = ReplayImageRecipe((folder / closed.SweepPaths.front()).wstring(), false, nullptr);
+                check(report.Status == L"replayed" && report.OriginalClaimStatus == L"reproduced" &&
+                    Raw(report.Proof, L"whole_sweep_complete") == L"true" &&
+                    Text(report.Proof, L"compared_bytes") == std::to_wstring(count * 4096ull) &&
+                    Text(report.Proof, L"changed_bytes") == std::to_wstring(changes) && largeSource.Calls.size() == recordedCalls,
+                    "bounded-replay-counts-every-original-byte-without-reacquisition");
+            }
         }
         Fixture(&secondary.Bytes);
         secondary.Bytes[0x1050] ^= 1; secondary.Unstable = true; secondary.PageReads = 0;
@@ -2872,7 +2967,7 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
             const bool conflict = name == L"blocked_case";
             const bool pageOnly = name == L"page_inline" || name == L"page_interleaved";
             Source trialSource(L"synthetic:sweep-test");
-            const auto fileBytes = incomplete ? TwoPageFixture(disk, trialSource.Bytes) : Fixture(&trialSource.Bytes);
+            const auto fileBytes = incomplete ? MultiPageFixture(disk, trialSource.Bytes, 2) : Fixture(&trialSource.Bytes);
             if (!Write(sourcePath, fileBytes)) { throw std::runtime_error("sweep fixture"); }
             const auto stop = [&]
             {

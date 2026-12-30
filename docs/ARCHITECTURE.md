@@ -399,6 +399,23 @@ hash, original routed target reads, executed range schedule, previous relocation
 basis, per-range normalization and original typed results. Clean ranges are
 retained along with changed and inconclusive ranges.
 
+For a new recorded [KMON comparison](../user/KernelMonitorVerification.cpp),
+one turn takes at most 32 executable ranges. The caller's smaller
+request, cooperative time budget and existing publication limits
+still apply. A full 4 KiB range needs up to 16 KiB just for the
+expected and observed hex strings. Thirty-two such pairs take half
+the 1 MiB comparison-result allowance inside a 2 MiB recipe. Merging
+adjacent coverage rows does not shrink these strings or the original
+receipts. Fallback, repeated reads, normalization and publication
+metadata still count toward the independent byte limits. A file
+can still fail admission or publication.
+
+The cursor resumes at the first unvisited range. Each slice retains
+its own reference checks and observation times. More turns can cost
+more header reads, setup and elapsed time. The change leaves the
+unrecorded comparison path and replay of older, larger slices intact.
+See [controlled and live checks](VALIDATION.md#recorded-image-range-limit-on-2026-12-30).
+
 Secondary policy records the original owned `SEC_IMAGE_NO_EXECUTE` view's reads,
 mapping-open outcome and selected relocation basis. Those reads use a distinct
 source/address space with a 4 MiB, 1,024-call/receipt, 65,536-span, five-second
