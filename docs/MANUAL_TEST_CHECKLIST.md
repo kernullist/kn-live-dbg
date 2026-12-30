@@ -5,6 +5,29 @@ configuration, Windows build, and test interval. [Validation status](VALIDATION.
 contains dated observations; it does not check off a new build or host.
 Preserve failed runs, partial coverage and cleanup errors.
 
+## Callback connection controls
+
+1. Run `tools/validate-kmon-core.ps1` for the deterministic schedules
+   and synthetic connection reports. Run the controller [binding
+   checks](COMMAND_REFERENCE.md#callback-connection-controls) with the
+   driver absent. Record those results separately.
+2. In an authorized x64 lab, build the [standalone program](../tools/callback-epoch-selftest.cpp)
+   with the repository root on the include path and the same Release
+   settings, libraries and manifest as the controller. Link with the
+   controller objects excluding `main.obj`. Pin the driver, runtime,
+   controller and lab program. Confirm no other controller owns the
+   device. Use the existing test driver and a fresh service owned by
+   the test. The executable does not manage the service.
+3. Run the program once with `--owned-callback-epochs` and retain
+   standard output as bytes. Require exit 0 before saving the digest
+   and checking the report offline. Require single ownership at each
+   open, closed state after each trial and no completed callback walk.
+   Confirm service stop, deletion, and absence of test processes and
+   trace sessions even on failure.
+4. Check the [resume rules](ARCHITECTURE.md#callback-discovery-across-turns).
+   Keep the prefix, elapsed time and cache entries labeled as controlled.
+   Track changes during an active walk separately.
+
 ## Hidden-process fairness
 
 Check [discovery counts](COMMAND_REFERENCE.md#process-discovery-counts)

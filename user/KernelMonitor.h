@@ -55,6 +55,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -388,7 +389,7 @@ private:
         bool Completed = false;
     };
     void ResetTemporalDetections();
-    void InvalidateCallbackRedirectConfirmations() noexcept;
+    void InvalidateCallbackRedirectConfirmations(bool resetCursor = false) noexcept;
     void InvalidateInlinePatchConfirmations() noexcept;
     bool ScanCallbackInlineTargets(const std::vector<KernelCallbackRecord>& records);
     friend bool KmonPipelineSelfTest();
@@ -403,6 +404,7 @@ private:
     friend bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics);
     friend bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);
+    friend bool KmonCallbackEpochSelfTest(DeviceClient& device, unsigned sections, const std::function<bool()>& transition);
     friend bool KmonUserInventoryIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonUserDeepIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics);
@@ -1841,6 +1843,7 @@ bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics);
 bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);
+bool KmonCallbackEpochSelfTest(DeviceClient& device, unsigned sections, const std::function<bool()>& transition);
 bool KmonUserInventoryIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonUserDeepIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonImagePreparationIntegrationSelfTest(std::wstring* diagnostics);

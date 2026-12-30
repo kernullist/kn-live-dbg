@@ -1,6 +1,7 @@
 """Independent discovery-cycle, request, failure and real worker-gate controls."""
 import argparse
 from collections import deque
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -398,7 +399,7 @@ def deterministic(o, data):
 
 
 def integration(o, data):
-    expected = 24 if data["pending"]["policy"] == PERIODIC else 15
+    expected = 32 if data["pending"]["policy"] == PERIODIC else 15
     o.check(data["schema"] == "kn.discovery_scheduler_test.v1" and data["passed"] is True and data["checks"] == expected,
             "actual worker controls passed")
     o.check(data["driver_loaded"] is False and data["worker_native_phases_dispatched"] is False and
@@ -413,18 +414,69 @@ def integration(o, data):
     o.check(all(stopped["groups"][i]["request_due_ms"] is not None for i in (2, 3, 4)), "unserved mapper/page/user requests survive worker stop")
 
 
+def connection_report(o, raw, pin):
+    # The standalone process creates its first connection in the first row.
+    # Compare the entire fixed record, including field types and scope labels.
+    o.check(0 < len(raw) <= 4096 and hashlib.sha256(raw).hexdigest() == pin.lower(), "connection report size or digest")
+    lines = raw.replace(b"\r\n", b"\n").split(b"\n")
+    o.check(len(lines) == 25 and not lines[-1], "24 complete connection trials")
+    epoch = 0
+    for index, line in enumerate(lines[:-1]):
+        action = ("keep", "close", "replace")[index % 3]
+        epoch += 1
+        before = epoch
+        if action == "replace":
+            epoch += 1
+        expected = dict(sections=index // 3, action=action, before=before, after=0 if action == "close" else epoch,
+                        controlled_prefix=True, surface_walk=False, passed=True)
+        o.check(line == json.dumps(expected, separators=(",", ":")).encode("ascii"), f"connection trial {index + 1}")
+
+
+def connection_controls(o):
+    rows = []
+    for depth in range(8):
+        base = 4 * depth
+        for name, start, end in (("keep", base + 1, base + 1), ("close", base + 2, 0), ("replace", base + 3, base + 4)):
+            rows.append(('{"sections":%d,"action":"%s","before":%d,"after":%d,'
+                         '"controlled_prefix":true,"surface_walk":false,"passed":true}\n'
+                         % (depth, name, start, end)).encode("ascii"))
+    clean = b"".join(rows)
+    for raw in (clean, clean.replace(b"\n", b"\r\n")):
+        connection_report(o, raw, hashlib.sha256(raw).hexdigest())
+    changes = [clean[:-1], clean + rows[-1], clean[len(rows[0]):], clean.replace(b'"before":1,', b'"before":true,'),
+               clean.replace(b'"after":0,', b'"after":2,', 1), clean.replace(b'"after":4,', b'"after":3,'),
+               clean.replace(b'"before":1,', b'"before":1,"before":1,'), clean.replace(b'"surface_walk":false', b'"surface_walk":true'),
+               clean.replace(b'"controlled_prefix":true', b'"controlled_prefix":false'), clean.replace(b'"passed":true', b'"passed":false')]
+    trials = [(raw, hashlib.sha256(raw).hexdigest()) for raw in changes]
+    for raw, pin in trials + [(clean, "0" * 64)]:
+        rejected = False
+        try:
+            connection_report(Oracle(), raw, pin)
+        except AssertionError:
+            rejected = True
+        o.check(rejected, "altered connection report rejected")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core-exe", type=Path)
     parser.add_argument("--exe", type=Path)
+    parser.add_argument("--callback-epochs", type=Path, help="offline JSONL from the controlled callback connection lab")
+    parser.add_argument("--callback-sha256", help="independently retained SHA-256 of the lab report")
     args = parser.parse_args()
-    if not args.core_exe and not args.exe:
-        parser.error("provide --core-exe or --exe")
+    if (args.callback_epochs is None) != (args.callback_sha256 is None):
+        parser.error("supply both --callback-epochs and --callback-sha256")
+    if not args.core_exe and not args.exe and not args.callback_epochs:
+        parser.error("provide --core-exe, --exe or --callback-epochs")
     oracle = Oracle()
     if args.core_exe:
         deterministic(oracle, run_json(args.core_exe, "--discovery-scheduling-json"))
+        connection_controls(oracle)
     if args.exe:
         integration(oracle, run_json(args.exe, "--self-test", "discovery-scheduler"))
+    if args.callback_epochs:
+        with args.callback_epochs.open("rb") as stream:
+            connection_report(oracle, stream.read(4097), args.callback_sha256)
     print(f"Discovery scheduling oracle: {oracle.checks} checks passed")
 
 

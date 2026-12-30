@@ -40794,3 +40794,69 @@ Of 2,835,968 requested bytes in the recipes, 31,744 were compared,
 The strict reader returned 3. CID completed 18 inventories and was
 not called in one scan. Eight initial candidates were still waiting
 at 232,062 ms. Gate 0 remains open.
+
+## Callback connection controls on 2026-12-30
+
+Tested the [callback continuation](ARCHITECTURE.md#callback-discovery-across-turns)
+changes on top of `d3f3c0cf`. Before the change, a closed client or
+failed module lookup could return before noticing a stale binding.
+A later successful first entry cleared most history. The last
+redirect address still influenced where the next search started.
+The new checks cover the two positions separately.
+
+### Controller and controlled schedules
+
+The Release x64 controller (`96CE9C21C1A6BD51`) passed its full
+driver-free suite. The discovery worker passed 32 controls, including
+eight new closed-device cases. The [independent reader](COMMAND_REFERENCE.md#callback-connection-controls)
+made 31 worker checks. The record fixture passed 27,185 checks across
+12 trials. `validate-kmon-core.ps1` passed 503 discovery scheduler
+checks and 122,548 independent checks, including both line endings
+and 11 invalid connection inputs. Missing or unpaired report
+arguments and invalid lab entry arguments returned 2.
+
+The test binds an isolated monitor to a client, seeds comparison
+state and supplies a controlled clock and prefix. It uses the
+production section scheduler to yield after 1 through 7 sections.
+Zero exercises first entry. After the transition it calls the
+production callback dispatch directly. No symbol engine is bound.
+On the same connection, inventory failure must preserve the committed
+positions and comparison baselines. With a replacement, resumption
+must reject before inventory lookup. Fresh entry must discard old
+history even when the following lookup fails. A closed client must
+report the missing device. All failed dispatches must remove pending
+confirmations and leave the pass counter at zero. The next scheduler
+entry must start at section zero. An unrelated baseline and diagnostic
+must survive.
+
+### Device openings with a controlled prefix
+
+Two preflights stopped before service creation with 8,187 and
+8,129 MiB free. After the other tests finished, six samples over
+30 seconds gave 8,454–8,519 MiB. On the same test-signing Windows
+host, VBS was running. The pinned driver (`6AEDAE1BB6F25D60`) still
+reported `UnknownError` in the signature check. Production signing
+remains unverified. A fresh service reached Running. The [lab
+executable](../tools/callback-epoch-selftest.cpp) (`E390F71C77A95B2F`)
+linked the rebuilt controller objects excluding main.
+
+| Transition | Trials | Observed connection state |
+| --- | ---: | --- |
+| Keep | 8 | Unchanged positive epoch |
+| Close | 8 | Zero after close |
+| Replace | 8 | Fresh open with a higher epoch |
+
+All 32 opens passed version and single-owner checks. The program
+exited 0. Stop and deletion returned 0. Independent checks found no
+matching driver, registration, process or CLR trace. The 2,772-byte
+report (`423EF6F5B74C4B8E`) passed 26 checks. Editing each field of
+every row and computing a fresh digest produced 168 rejections.
+
+Device connections were real. The records, scheduler time and prefix
+were controlled. No callback surfaces ran. The outer scheduler can
+defer dispatch while the device is closed. This trial measures cleanup
+when dispatch observes the change. It cannot establish how quickly
+that happens or verify a change during module setup, a live walk or
+finalization. The new pass start was observed at the scheduler
+boundary only. C4244, C4457 and C4744 appeared in this build.
+Gate 0 remains open.

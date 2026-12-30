@@ -11183,6 +11183,27 @@ include an unavailable source or incomplete walk. The cursor gives
 no assurance that a callback was delivered or every target was
 verified.
 
+#### Callback connection controls
+
+Run the [discovery checks](../tools/test-discovery-scheduling.py) against
+the controller with no driver loaded. The worker test includes a closed
+binding before entry and at all seven continuation positions.
+
+```powershell
+python tools/test-discovery-scheduling.py --exe $controller
+python tools/test-discovery-scheduling.py --callback-epochs $closedReport --callback-sha256 $savedHash
+```
+
+The second command reads a closed [lab report](../tools/callback-epoch-selftest.cpp).
+It never opens the device. Supply the separately recorded SHA-256 of the
+original file. The reader requires 24 complete JSON lines in the original
+order and format, with LF or CRLF endings and at most 4,096 bytes in all.
+For each prefix length 0 through 7 the rows keep, close and replace the
+connection in that order. Each fresh open advances the process-local
+epoch. A closed client reports zero. The file covers 32 opens in one
+fresh process. These checks cannot authenticate the producer or establish
+that a surface walk took place. See the [test procedure](MANUAL_TEST_CHECKLIST.md#callback-connection-controls).
+
 <a id="scan-phase-overlap"></a>
 
 **Compare process waits with the first callback and last driver pass**

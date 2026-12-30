@@ -1325,10 +1325,14 @@ KernelMonitor::CallbackConfirmationAttempt::~CallbackConfirmationAttempt() noexc
     }
 }
 
-void KernelMonitor::InvalidateCallbackRedirectConfirmations() noexcept
+void KernelMonitor::InvalidateCallbackRedirectConfirmations(bool resetCursor) noexcept
 {
     std::lock_guard<std::mutex> lock(WatchMutex);
     ResetCallbackConfirmations(&CallbackRedirectStrikes, &CallbackRedirectBatch, &EmittedMapperKeys);
+    if (resetCursor)
+    {
+        CallbackRedirectCursor = 0;
+    }
 }
 
 bool KernelMonitor::ScanCallbackInlineTargets(const std::vector<KernelCallbackRecord>& records)

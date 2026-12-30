@@ -3302,6 +3302,128 @@ bool KmonIrpPublicationIntegrationSelfTest(const std::wstring& capturePath, std:
     return passed;
 }
 
+bool KmonCallbackEpochSelfTest(DeviceClient& device, unsigned sections, const std::function<bool()>& transition)
+{
+    if (!transition || sections > static_cast<unsigned>(KmonCallbackSection::Finalize))
+    {
+        return false;
+    }
+    // Supply an earlier binding for closed-device tests. The live lab uses
+    // real epochs. No symbol engine is installed, so no surface can run.
+    const auto opened = device.ObservationEpoch();
+    const auto prior = opened ? opened : 9;
+    const auto owner = std::make_unique<KernelMonitor>();
+    auto& monitor = *owner;
+    monitor.Device = &device;
+    monitor.CallbackReferenceCursor = 17;
+    monitor.BeginCallbackPass(prior);
+    auto& pass = monitor.CallbackPass;
+    pass.Succeeded = pass.Incomplete = true;
+    monitor.CallbackRedirectCursor = 321;
+    monitor.CallbackRedirectStrikes[L"pending"] = {L"pending", GetTickCount64(), 1};
+    monitor.CallbackRedirectBatch.push_back(321);
+    auto& keys = monitor.EmittedMapperKeys;
+    keys.insert(L"callback_redirect:fixture");
+    keys.insert(L"unrelated");
+    auto& cache = monitor.ExecutionCallbackCache;
+    cache[L"registered:object"] = {GetTickCount64(), {KernelCallbackRecord{}}};
+    auto& baselines = monitor.EvidenceSurfaceBaselines;
+    baselines[L"notify_mask"] = {};
+    baselines[L"callback:object"] = {};
+    baselines[L"other"] = {};
+
+    auto& scheduler = monitor.DiscoveryScheduling;
+    uint64_t now = 0;
+    const auto clock = [&]()
+    {
+        return now;
+    };
+    const auto neverStop = []()
+    {
+        return false;
+    };
+    const auto idle = []()
+    {
+    };
+    std::array<KmonDiscoveryConfig, KmonDiscoveryGroups> config{};
+    config[static_cast<size_t>(KmonDiscoveryGroup::Hidden)] = {true, 5000};
+    bool unexpected = false;
+    scheduler.Run(clock, [&]()
+        {
+            return config;
+        },
+        [&](KmonDiscoveryStep)
+        {
+            unexpected = true;
+            return KmonDiscoveryDispatch::Cancelled;
+        }, idle, neverStop);
+    unsigned completed = 0;
+    if (sections)
+    {
+        const auto result = scheduler.RunCallbackSections([](bool first)
+            {
+                return first;
+            },
+            [&](KmonCallbackSection section)
+            {
+                if (static_cast<unsigned>(section) != completed)
+                {
+                    return false;
+                }
+                if (++completed == sections)
+                {
+                    now = 1000;
+                }
+                return true;
+            }, idle, neverStop, clock);
+        if (result != KmonDiscoveryDispatch::Continued || completed != sections)
+        {
+            return false;
+        }
+    }
+    if (unexpected || !transition())
+    {
+        return false;
+    }
+    const auto current = device.ObservationEpoch();
+    const bool changed = prior != current;
+    const bool resumed = sections != 0;
+    const auto result = monitor.ScanHookCallbacks();
+    monitor.Device = nullptr;
+    const bool rejected = changed && resumed;
+    if (result != KmonDiscoveryDispatch::Returned || monitor.HookScans.load() ||
+        device.ObservationEpoch() != current || pass.Epoch != (rejected ? 0 : current) ||
+        keys.count(L"scan_failed:callbacks:device") != !current ||
+        keys.count(L"scan_failed:callbacks:source") != (changed && current != 0) ||
+        keys.count(L"scan_failed:callbacks:inventory") != (current && !rejected) ||
+        !monitor.CallbackRedirectStrikes.empty() || !monitor.CallbackRedirectBatch.empty() ||
+        keys.count(L"callback_redirect:fixture") || !keys.count(L"unrelated") || !baselines.count(L"other") ||
+        baselines.count(L"notify_mask") != !changed || baselines.count(L"callback:object") != !changed ||
+        cache.count(L"registered:object") != !changed || monitor.CallbackReferenceCursor != (changed ? 0 : 17) ||
+        monitor.CallbackRedirectCursor != (changed ? 0 : 321))
+    {
+        return false;
+    }
+    if (changed && (pass.Succeeded || pass.Incomplete || !pass.References.Select(true)))
+    {
+        return false;
+    }
+    bool restarted = false;
+    const auto next = scheduler.RunCallbackSections([&](bool first)
+        {
+            restarted = first;
+            monitor.BeginCallbackPass(current);
+            return false;
+        },
+        [&](KmonCallbackSection)
+        {
+            unexpected = true;
+            return false;
+        }, idle, neverStop, clock);
+    return next == KmonDiscoveryDispatch::Returned && restarted && !unexpected &&
+        pass.Epoch == current && !pass.Succeeded && !pass.Incomplete && pass.References.Select(true) == changed;
+}
+
 bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics)
 {
     unsigned checks = 0, failures = 0;
@@ -3373,6 +3495,13 @@ bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics)
         monitor.NextTypeListScanTickMs == 123 && monitor.DriverTypeListReportAfter == 456 &&
         monitor.Recent(0, false).size() == beforeStop,
         "stopped driver pass leaves the cursor, cadence and prior evidence intact");
+    for (unsigned depth = 0; depth <= static_cast<unsigned>(KmonCallbackSection::Finalize); ++depth)
+    {
+        check(KmonCallbackEpochSelfTest(absent, depth, []()
+            {
+                return true;
+            }), "closed device discards callback history on entry and at every continuation");
+    }
     auto& pass = monitor.CallbackPass;
     check(!pass.Current(0) && !pass.Current(9), "missing observation epoch cannot bind a callback pass");
     pass.Epoch = 9;

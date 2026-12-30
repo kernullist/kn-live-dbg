@@ -14940,7 +14940,7 @@ bool KernelMonitor::BeginCallbackPass(uint64_t epoch)
         {
             it = EvidenceSurfaceBaselines.erase(it);
         }
-        InvalidateCallbackRedirectConfirmations();
+        InvalidateCallbackRedirectConfirmations(true);
     }
     CallbackPass = {};
     CallbackPass.Epoch = epoch;
@@ -14954,38 +14954,51 @@ KmonDiscoveryDispatch KernelMonitor::ScanHookCallbacks()
     DeviceClient* device = nullptr;
     SymbolEngine* symbols = nullptr;
     const wchar_t* boundary = nullptr;
+    const auto interrupted = [&]()
+    {
+        BeginCallbackPass(0);
+        EmitUnique(L"sensor.coverage", L"scan_failed:callbacks:source", L"", L"callback",
+            L"callback pass interrupted", L"observation source changed");
+        return false;
+    };
     const auto prepare = [&](bool first)
     {
         {
             std::lock_guard<std::mutex> lock(StateMutex);
             device = Device;
         }
-        if (device == nullptr || !device->IsOpen())
+        const auto epoch = device ? device->ObservationEpoch() : 0;
+        if (!epoch)
         {
+            BeginCallbackPass(0);
             EmitUnique(L"hook.unbacked", L"scan_failed:callbacks:device", L"", L"callback",
                 L"callback scan skipped; kernel device is not open", L"Device is null or closed");
             return false;
         }
         ClearEmittedKey(L"scan_failed:callbacks:device");
-        const auto epoch = device->ObservationEpoch();
-        if (!GetLiveTargets(&device, &symbols) || symbols->CopyModules().empty())
+        // A failed inventory refresh must not keep history from a previous connection.
+        if (!first && !CallbackPass.Current(epoch))
         {
-            EmitUnique(L"hook.unbacked", L"scan_failed:callbacks:inventory", L"", L"callback",
-                L"callback scan skipped; kernel module inventory unavailable", L"LoadKernelModules failed or empty");
-            return false;
-        }
-        ClearEmittedKey(L"scan_failed:callbacks:inventory");
-        if (!epoch || device->ObservationEpoch() != epoch || (!first && !CallbackPass.Current(epoch)))
-        {
-            EmitUnique(L"sensor.coverage", L"scan_failed:callbacks:source", L"", L"callback",
-                L"callback pass interrupted", L"observation source changed during setup or between dispatches");
-            return false;
+            return interrupted();
         }
         if (first && BeginCallbackPass(epoch))
         {
             EmitUnique(L"sensor.coverage", L"scan_failed:callbacks:source", L"", L"callback",
                 L"callback comparison history reset", L"observation source changed between passes");
         }
+        const bool available = GetLiveTargets(&device, &symbols) && !symbols->CopyModules().empty();
+        if (!device || !CallbackPass.Current(device->ObservationEpoch()))
+        {
+            return interrupted();
+        }
+        if (!available)
+        {
+            EmitUnique(L"hook.unbacked", L"scan_failed:callbacks:inventory", L"", L"callback",
+                L"callback scan skipped; kernel module inventory unavailable", L"LoadKernelModules failed or empty");
+            return false;
+        }
+        ClearEmittedKey(L"scan_failed:callbacks:inventory");
+        ClearEmittedKey(L"scan_failed:callbacks:source");
         return true;
     };
     bool confirmed = false;
@@ -15013,9 +15026,7 @@ KmonDiscoveryDispatch KernelMonitor::ScanHookCallbacks()
                 }
             }
             confirmed = false;
-            EmitUnique(L"sensor.coverage", L"scan_failed:callbacks:source", L"", L"callback",
-                L"callback pass interrupted", L"observation source changed");
-            return false;
+            return interrupted();
         },
         [&]()
         {

@@ -1,5 +1,21 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P09/P16 · 콜백 수집 재개 시 연결 확인
+
+`d3f3c0cf`에서 이어갔다. [검증 근거](docs/VALIDATION.md#callback-connection-controls-on-2026-12-30), [재개 규칙](docs/ARCHITECTURE.md#callback-discovery-across-turns)과 [검사 명령](docs/COMMAND_REFERENCE.md#callback-connection-controls)을 참조한다.
+
+- **구현·리뷰** 연결 종료와 교체를 모듈 조회보다 먼저 확인한다. 이전 연결의 비교 기준과 참조·리디렉션 위치를 폐기한다. 동일 연결에서 조회만 실패하면 기준과 확정 위치를 유지한다. 실패 시 미확정 반복 관측을 버리고 다음 순회는 구간 0에서 시작한다.
+- **모의·컨트롤러** 닫힌 장치 8건을 포함한 수집 배정 32개, 독립 검사 31개, 코어 배정 503개와 독립 검사 122,548개, 전체 자체 시험과 모의 기록 12회를 통과했다.
+- **실제 장치와 통제 조건** 메모리 사전 확인에서 두 번 중단한 뒤 기준을 충족하고 진행했다. 시작과 7개 재개 위치에서 연결 유지·종료·교체 24건을 확인했다. 실제 장치 단독 열기 32회, 닫힌 보고서 검사 26개와 해시를 다시 계산한 변경 거부 168건을 확인했다. 서비스 중지·삭제와 잔여 등록·프로세스·추적 세션 부재를 확인했다.
+- **미검증** 수집 이력과 시각은 시험에서 고정했다. 실제 모듈 준비·콜백 순회·최종 처리 중 교체와 다음 전체 순회 완료, 운영 서명은 미검증이다.
+
+### 재개 순서
+
+1. Release x64 링크의 `KmonHuntIndex::NextQueryEpoch` C4744 정렬 경고를 재현하고 서로 다른 번역 단위에서 인덱스 수명과 커서 구분을 검증한다. ASan 초기화 실패와 C4244·C4457도 남았다.
+2. 일반 후보의 첫 성공·재방문, CID 중단 후 재시도 차단, 실제 콜백 수집 중 연결 교체, 대형 이미지와 미지원 재배치, 100 MiB 자연 교체·슬롯 재사용이 남았다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 독립 평가를 이어간다. Gate 0은 진행 중이다.
+
+
 ## 2026-12-30 · Gate 0 P03/P16 · 동적 재배치 처리 결과
 
 `a751be45`에서 이어갔다. [실제 장치·재생 결과](docs/VALIDATION.md#dynamic-relocation-diagnostics-on-2026-12-30), [상태 값과 판독법](docs/COMMAND_REFERENCE.md#dynamic-relocation-diagnostics), [판정과의 경계](docs/ARCHITECTURE.md#dynamic-relocation-diagnostics)를 참조한다.

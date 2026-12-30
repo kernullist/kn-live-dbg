@@ -13564,11 +13564,19 @@ window of 64 reference selections. No scanner, handle or borrowed
 cursor survives a yield. An interrupted prefix cannot advance the
 committed reference position. Stop, an exception or loss of binding
 invalidates pending redirect confirmations. A yield preserves them.
-The worker checks the connection epoch on both sides of setup.
-On the first dispatch after an epoch change it discards earlier
-callback targets, reference positions, notification and registration
-baselines and pending confirmations. Session reset clears the cursor
-and cached observations after join.
+The worker checks the connection epoch before module lookup and
+again when setup returns, including failure. A resumed section must
+match the bound epoch before lookup. A closed device or observed
+change ends that continuation. The worker drops the old pass flags,
+targets, reference and redirect positions, notification and registration
+baselines and pending confirmations. The next pass starts at section
+zero. A fresh entry can bind a replacement before inventory lookup.
+Even an unavailable inventory then leaves no history from the old
+pass. A lookup failure on the same connection keeps the comparison
+baselines and committed positions but cancels pending confirmations.
+The section boundary repeats the epoch check before committing progress.
+This does not roll back events already emitted. Session reset clears
+the cursor and cached observations after join.
 
 A registered target keeps its own surface start tick in the existing
 callback cache. Waiting for other groups does not renew it. The
