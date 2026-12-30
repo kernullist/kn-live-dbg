@@ -3293,8 +3293,8 @@ namespace
             return false;
         }
         std::vector<uint8_t> disk(0x6000, 0);
-        std::fill(disk.begin() + 0x13F8, disk.begin() + 0x1400, 0x11);
-        std::fill(disk.begin() + 0x5000, disk.begin() + 0x5008, 0x22);
+        std::fill(disk.begin() + 0x13F8, disk.begin() + 0x1400, uint8_t{0x11});
+        std::fill(disk.begin() + 0x5000, disk.begin() + 0x5008, uint8_t{0x22});
         std::vector<std::pair<uint32_t, uint32_t>> reads;
         bool failSecond = false;
         bool shortRead = false;
@@ -20123,9 +20123,9 @@ KmonUserDeepResult KernelMonitor::InspectUserTarget(UserDeepWork& work, size_t i
                 }
             }
             std::vector<uint64_t> moduleBases(imagePaths.size(), 0);
-            for (size_t index = 0; index < imagePaths.size() && index < imageRanges.size(); ++index)
+            for (size_t baseIndex = 0; baseIndex < imagePaths.size() && baseIndex < imageRanges.size(); ++baseIndex)
             {
-                moduleBases[index] = imageRanges[index].first;
+                moduleBases[baseIndex] = imageRanges[baseIndex].first;
             }
             const std::vector<size_t> moduleOrder = KmonOrderImageModules(moduleBases, moduleWalkStart);
             for (size_t moduleVisit = 0; moduleVisit < moduleOrder.size(); ++moduleVisit)
@@ -20496,13 +20496,13 @@ KmonUserDeepResult KernelMonitor::InspectUserTarget(UserDeepWork& work, size_t i
                 kernelVad.Target.CreateTime == processCreateTime)
             {
                 std::vector<ProcessUserModuleRange> evidenceModules;
-                for (size_t index = 0; index < modulePaths.size() && index < moduleRanges.size(); ++index)
+                for (size_t pathIndex = 0; pathIndex < modulePaths.size() && pathIndex < moduleRanges.size(); ++pathIndex)
                 {
                     ProcessUserModuleRange module;
-                    module.Base = moduleRanges[index].first;
-                    module.Size = moduleRanges[index].second;
-                    module.ImagePath = modulePaths[index];
-                    module.ImageName = KmonBasenameLower(modulePaths[index]);
+                    module.Base = moduleRanges[pathIndex].first;
+                    module.Size = moduleRanges[pathIndex].second;
+                    module.ImagePath = modulePaths[pathIndex];
+                    module.ImageName = KmonBasenameLower(modulePaths[pathIndex]);
                     evidenceModules.push_back(std::move(module));
                 }
                 if (!serviceMemoryAnalysis()) { break; }

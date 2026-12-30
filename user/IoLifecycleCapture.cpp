@@ -3,6 +3,7 @@
 #include "IoDirectoryResults.h"
 #include "CommandInput.h"
 #include "ContentHash.h"
+#include "McpJson.h"
 #include "SymbolArtifactCache.h"
 
 #include <Windows.h>
@@ -482,7 +483,7 @@ namespace
         DWORD pid = 0, tid = 0, liveness = WAIT_FAILED;
         FILETIME tb{}, pb{}, exited{}, kernel{}, user{};
         FILE_ID_INFO id{};
-        std::wstring digest;
+        std::string digest;
         if (!error && !(tid = GetThreadId(thread))) { error = GetLastError(); }
         if (!error && !(pid = GetProcessIdOfThread(thread))) { error = GetLastError(); }
         if (!error && !GetThreadTimes(thread, &tb, &exited, &kernel, &user)) { error = GetLastError(); }
@@ -502,8 +503,14 @@ namespace
             else
             {
                 ContentHash hash;
-                if (hash.Add(reinterpret_cast<const BYTE*>(name.data()), n * sizeof(WCHAR))) { digest = hash.Finish(); }
-                if (digest.empty()) { error = ERROR_INVALID_DATA; }
+                if (hash.Add(reinterpret_cast<const BYTE*>(name.data()), n * sizeof(WCHAR)))
+                {
+                    digest = mcpjson::WideToUtf8(hash.Finish());
+                }
+                if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos)
+                {
+                    error = ERROR_INVALID_DATA;
+                }
             }
         }
         const auto end = wait_mutex::Counter();
@@ -516,7 +523,7 @@ namespace
         std::cout << "{\"pid\":" << pid << ",\"tid\":" << tid << ",\"process_created\":\"" << Birth(pb)
             << "\",\"thread_created\":\"" << Birth(tb) << "\",\"thread_wait\":" << liveness
             << ",\"file_id_info_hex\":\"" << Hex(&id, sizeof(id)) << "\",\"normalized_name_sha256\":\""
-            << std::string(digest.begin(), digest.end()) << "\"}}";
+            << digest << "\"}}";
     }
 }
 

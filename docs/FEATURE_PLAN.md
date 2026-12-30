@@ -526,6 +526,9 @@ selected opposite members of the same two-directory workload. Each result
 matched the returned old and new names, file ID and parent ID against held
 handles. The kernel signaling thread, dispatcher address and IRP generation
 remain open in these runs. [NTFS rename validation](VALIDATION.md#directory-renames-observed-in-a-waiting-request)
+The [controller regression](VALIDATION.md#controller-compiler-diagnostics-on-2026-12-30)
+checks both notification formats, the normalized name digest and the
+pre-rename callback on success, collision and missing acknowledgement.
 
 In two Windows Server 2025 captures, P13 matched the kernel rename path
 to the held file and the issuing thread's Waiting, ReadyThread and dispatch

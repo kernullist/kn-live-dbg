@@ -61,8 +61,8 @@ def observed(folder, exe, oracle, slot, *, basic=False):
     processes = []
     init = io_rename_actor.RenameActor.__init__
 
-    def arm(self, files, stack, directory, path):
-        init(self, files, stack, directory, path)
+    def arm(self, files, stack, directory, path, *, before_rename=None):
+        init(self, files, stack, directory, path, before_rename=before_rename)
         ref = self.references[1]
         os.set_handle_inheritable(ref, True)
         try:
@@ -84,9 +84,11 @@ def observed(folder, exe, oracle, slot, *, basic=False):
     path = folder/f"slot-{slot}.json"
     args = SimpleNamespace(output=path, exe=exe, exe_sha256=sha(exe.read_bytes()), wait_ms=4000, slot=slot,
                            notification_api="basic" if basic else "extended")
+    callbacks = []
     try:
         with patch.object(io_rename_actor.RenameActor, "__init__", arm):
-            report, pin, _ = runpy.run_path(str(CLI))["capture"](args)
+            report, pin, _ = runpy.run_path(str(CLI))["capture"](args, before_rename=lambda: callbacks.append(slot))
+        assert callbacks == [slot]
         child, indexes = processes[0]
         stdout, _ = child.communicate(timeout=12)
         assert child.returncode == 0
@@ -253,8 +255,8 @@ def failed_renames(folder, exe):
     dest = []
     sentinel = b"keep existing destination"
 
-    def collide(self, files, handles, directory, path):
-        init(self, files, handles, directory, path)
+    def collide(self, files, handles, directory, path, *, before_rename=None):
+        init(self, files, handles, directory, path, before_rename=before_rename)
         dest.append(directory/self.new_name)
         with dest[0].open("xb") as output:
             output.write(sentinel)
@@ -266,8 +268,10 @@ def failed_renames(folder, exe):
         return result
 
     args = SimpleNamespace(exe=exe, exe_sha256=sha(exe.read_bytes()), wait_ms=850, slot=1, output=folder/"collision.json")
+    callbacks = []
     with patch.object(io_rename_actor.RenameActor, "__init__", collide), patch.object(io_rename_actor.RenameActor, "finish", preserved):
-        failed, pin, _ = capture(args)
+        failed, pin, _ = capture(args, before_rename=lambda: callbacks.append("collision"))
+    assert callbacks == ["collision"]
     assert failed["relation"] == "rename_failed" and failed["request_generation"] is None
     package = json.loads(args.output.read_bytes())
     a, w = parts(package)
@@ -285,7 +289,8 @@ def failed_renames(folder, exe):
 
     args.output = folder/"withheld.json"
     with patch.object(Path, "open", without_ack):
-        withheld, _, _ = capture(args)
+        withheld, _, _ = capture(args, before_rename=lambda: callbacks.append("withheld"))
+    assert callbacks == ["collision"]
     a, w = parts(json.loads(args.output.read_bytes()))
     diagnostic, full = original(w["producer"]["stderr"], study.DIAGNOSTIC)
     assert full and diagnostic.splitlines() == [b"kn-io-clear-sweep"]

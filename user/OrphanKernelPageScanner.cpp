@@ -2499,9 +2499,9 @@ bool OrphanKernelPageSelfTest()
                 ok = false;
                 break;
             }
-            for (const OrphanKernelPageRegion& region : windows.Regions)
+            for (const OrphanKernelPageRegion& windowRegion : windows.Regions)
             {
-                if (region.Start == stableTarget)
+                if (windowRegion.Start == stableTarget)
                 {
                     ++targetVisits;
                 }

@@ -1,5 +1,21 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P13/P16 · 컨트롤러 빌드 경고와 파일 이름 변경 회귀
+
+`661c6782`에서 이어갔다. [전체 빌드와 실측 범위](docs/VALIDATION.md#controller-compiler-diagnostics-on-2026-12-30), [관측 계약](docs/ARCHITECTURE.md#ntfs-rename-notifications-and-the-waiting-request)과 [회귀 시험](docs/MANUAL_TEST_CHECKLIST.md#rename-reference-and-boot-trace)을 참조한다.
+
+- **구현·재검토** C4244 3건, C4456·C4457 각 2건을 수정했다. 경로 해시의 입력 바이트는 유지하고 출력이 소문자 16진 64자리인지 확인한다. 기존 이름 변경 시험이 `before_rename` 인수에서 중단돼 관찰기와 충돌 시험에 전달하고 호출 횟수도 검증했다.
+- **전체 빌드** 첫 수정본의 중복 옵션 경고 D9025 3건은 실패로 남겼다. 임시 MSBuild 설정으로 옵션 중복을 없앤 뒤 새 폴더에서 Release x64 개체 209개와 함수 93,914개를 `/WX`로 컴파일·링크했다. 경고 0건이며 C4744도 재발하지 않았다. 프로젝트 설정은 유지했다.
+- **모의·실측** 기본 프로세스, 공개 자료 186개, 전체 자체 시험과 모의 기록 12회를 통과했다. 실제 로컬 NTFS에서 두 알림 형식과 두 슬롯을 독립 검증했다. WHQL 통제 35개와 코드 무결성 이벤트 16개를 대조했다. 자체 사용자 모드 ETL에서 16개 모두 컴퓨터 미확정이다. 임시 파일과 시험 추적 정리를 확인했다. 드라이버는 사용하지 않았다.
+- **미검증** 동일 부팅 커널 ETL, 신호를 보낸 커널 스레드와 IRP 세대는 미확인이다. 별도 LLVM 23.1.7로 ASan 최소 프로그램이 시작됐으나 저장소 시험 통과는 별도 과제다.
+
+### 재개 순서
+
+1. ASan 초기화 실패를 이어서 확인한다. 기존 MSVC 14.29·14.44 결과를 유지하고 별도 LLVM의 clang-cl과 동일 배포본 런타임으로 프로세스·네이티브 읽기·코어 시험을 구분한다. 설치·시스템 옵션 변경 없이 격리 디렉터리를 사용했다.
+2. 일반 후보의 첫 성공과 재방문, CID 중단 후 재시도 차단, 실제 콜백 수집 중 연결 교체, 대형 이미지와 미지원 재배치, 100 MiB 자연 교체·슬롯 재사용이 남았다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)을 따라 VS1~VS4, P07과 독립 평가를 이어간다. Gate 0은 진행 중이다.
+
+
 ## 2026-12-30 · Gate 0 P16 · 분석 인덱스 커서의 번역 단위 간 정렬
 
 `885cc3c5`에서 이어갔다. [컴파일러별 결과](docs/VALIDATION.md#query-epoch-alignment-on-2026-12-30)와 [독립 실행 절차](docs/MANUAL_TEST_CHECKLIST.md#query-epoch-alignment)를 참조한다.

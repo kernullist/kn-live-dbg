@@ -801,6 +801,20 @@ it does not replace these live kernel integration checks.
 
 ## Driver-free gates
 
+### Rename reference and boot trace
+
+Run the [NTFS comparison](VALIDATION.md#directory-renames-observed-in-a-waiting-request)
+with the independent observer on a local NTFS volume. Test both slots
+in each notification format. Compare the file ID and path digest
+before and after the change. The pre-rename callback must run once
+for each attempted rename, including a collision. Withhold the
+observer acknowledgement and require zero calls.
+
+For the related [boot window regression](VALIDATION.md#controller-compiler-diagnostics-on-2026-12-30),
+use `tools/test-etl-whql.py` with `--exe`, `--baseline-exe`, `--oracle`
+and `--capture-exe`. The private user-mode trace checks the unqualified
+computer case. Keep this separate from a kernel trace on a matched boot.
+
 ### Query epoch alignment
 
 Run `tools/validate-query-epoch.ps1` on Windows x64 or use the default

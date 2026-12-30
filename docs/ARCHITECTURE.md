@@ -5891,6 +5891,10 @@ thread. It reads the thread generation, file identity and normalized name
 before subscription and again at shutdown. The launcher also reads the
 parent and file identities and retains the actual non-replacing rename call.
 Both processes keep their handles open across the operation.
+The collector hashes the normalized name's exact UTF-16 bytes without a
+terminator. Only the resulting digest is converted to UTF-8. It must
+contain 64 lowercase hexadecimal digits. A missing or invalid digest
+returns `ERROR_INVALID_DATA` and leaves the reference identity null.
 [Windows file identity](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info) · [Rename arguments](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info)
 
 The native observer acknowledges a full sweep of clear events after the

@@ -2306,8 +2306,9 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
         if (platform->policySelection) { policy = etl_platform::ReadCiPolicyEvent(*platform->policySelection); }
         if (platform->whqlSelection)
         {
-            const auto& trace = *scan.platform->bootTrace;
-            whql = etl_platform::ReadWhqlEvent(*platform->whqlSelection, trace.BoundsMatch(h) ? trace.bootTime : 0, trace.traceEnd);
+            const auto& bootTrace = *scan.platform->bootTrace;
+            whql = etl_platform::ReadWhqlEvent(*platform->whqlSelection,
+                bootTrace.BoundsMatch(h) ? bootTrace.bootTime : 0, bootTrace.traceEnd);
         }
         if (platform->evaluationSelection)
         {

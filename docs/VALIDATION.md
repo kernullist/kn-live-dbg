@@ -40922,3 +40922,64 @@ edits failed. Stop and deletion succeeded. No driver, registration,
 test process or matching CLR session remained. This trial checks the
 connection regression with controlled callback state. Query epoch
 allocation was tested separately in user mode. Gate 0 remains open.
+
+## Controller compiler diagnostics on 2026-12-30
+
+A fresh Release x64 build of the sources in `661c6782`
+(`6C1A30D0489E2C35`) compiled 209 objects with MSVC 14.44 and the
+local SDK 26100 packages. Count each compiler diagnostic once.
+The continuation lines that print template parameters repeat the
+warning code. The starting build had seven warnings and no C4744.
+
+| Diagnostic | Count | Change |
+| --- | ---: | --- |
+| C4244 | 3 | Give the two fill patterns a byte type. Convert the [NTFS path digest](ARCHITECTURE.md#ntfs-rename-notifications-and-the-waiting-request) explicitly and require 64 lowercase hexadecimal digits. |
+| C4456 | 2 | Distinguish the boot window from the trace reader and the loop region from the earlier fixture. |
+| C4457 | 2 | Give each module vector loop its own index name. |
+
+The rename observer and destination collision test replaced the actor
+constructor without accepting its `before_rename` keyword. The first
+run stopped at that call before any comparison. Both wrappers now
+forward the keyword. The [test](../tools/test-directory-rename.py)
+requires one call on each successful attempt, one on the failed
+non-replacing rename and none with the acknowledgement withheld.
+With this repair the unmodified controller passed.
+
+The first rebuild removed the seven source warnings. Supplying
+`/WX` after the default `/WX-` produced three D9025 diagnostics.
+That build failed the warning check. For the final run, a local
+`ForceImportBeforeCppTargets` file set `ClCompile.TreatWarningAsError`
+and `Link.TreatLinkerWarningAsErrors` in an item definition group.
+Evaluation confirmed the compiler setting on all 209 inputs.
+The project and installed toolchain settings were unchanged.
+
+The final build in another empty directory (`2CB10659C5B44D78`)
+compiled all 209 objects and linked 93,914 functions. The three
+compiler invocations and the linker used `/WX`. Neither the console
+log nor the full build log contained a compiler or linker warning.
+The full self-test passed, including the region traversal, relocation
+and ETL accounting controls. All 12 simulated record trials retained
+their receipts and passed 27,162 checks. Default process validation
+and the 186 public-content tests passed.
+
+### Actual host activity and controlled cases
+
+* On this local NTFS volume, both before and after builds passed
+  the [independent notification comparison](#directory-renames-observed-in-a-waiting-request)
+  in slots one and two for both layouts. File IDs and normalized
+  path digests agreed between the held references and the observer
+  evidence. Unicode wait-all, destination preservation, timeout,
+  conflicting records and pinned replay passed. The temporary
+  directories were empty afterward.
+* Using the [archived WHQL checks](#archived-whql-boot-signing-requirements),
+  the final controller passed 35 host, time and history controls.
+  The test compared eight events each of IDs 3084 and 3085 from
+  the local Code Integrity channel with Windows event output. All
+  16 comparisons with the private user trace reported
+  `etl_computer_unqualified`. Earlier query forms and their verification
+  results matched the baseline. The temporary files and test trace
+  were gone after the run.
+
+These are user-mode tests on the host. No driver was loaded for
+this step. A matching kernel boot trace, the kernel signaling thread,
+the target IRP generation and full device coverage remain open.
