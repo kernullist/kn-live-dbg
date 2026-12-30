@@ -202,3 +202,7 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "discovery scheduling JSON oracle failed: $LASTEXITCODE"
 }
+if ($Configuration -eq 'Release' -and !$Sanitize)
+{
+    & (Join-Path $PSScriptRoot 'validate-query-epoch.ps1')
+}

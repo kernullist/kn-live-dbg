@@ -40860,3 +40860,65 @@ that happens or verify a change during module setup, a live walk or
 finalization. The new pass start was observed at the scheduler
 boundary only. C4244, C4457 and C4744 appeared in this build.
 Gate 0 remains open.
+
+## Query epoch alignment on 2026-12-30
+
+Tested the [query counter](ARCHITECTURE.md#kmon-collection-and-verification)
+on top of `885cc3c5`. The Release x64 link emitted 20 C4744 warnings
+for `KmonHuntIndex::NextQueryEpoch`. MSVC reported two descriptions
+of the same eight-byte atomic, one with explicit eight-byte alignment.
+A small build with a common include path did not reproduce the issue.
+Using the [direct header and the controller header](MANUAL_TEST_CHECKLIST.md#query-epoch-alignment)
+in separate translation units reproduced C4744 with MSVC 14.44.
+The new `/WX` check failed at link time before the change.
+
+Specifying the atomic type's alignment on the inline variable kept the
+seed, allocation and cursor format unchanged. With the same flags the
+two-source check linked and ran. The rebuilt controller
+(`47F1333D47D0CB38`) emitted no C4744. A separate nonincremental link
+of the callback test against the rebuilt library also emitted none.
+The controller still reported C4244 and C4457. This build did not
+recompile every source with a previous C4456.
+
+### Device-free checks
+
+The default VS 2019 environment failed to find `math.h` and `ctype.h`.
+Selecting installed SDK 10.0.22621.0 for that compiler process allowed
+the identical test to build. No machine setting changed.
+
+| Toolset | Runs | Indexes allocated by the four tasks across runs |
+| --- | ---: | ---: |
+| MSVC 14.29 with SDK 22621 | 32 | 8,192 |
+| MSVC 14.44 with default SDK selection | 32 | 8,192 |
+
+Each run verified the same page time and the second row across
+translation units. Copy and move construction and both assignments
+issued new epochs and rejected the earlier owner's cursor. The test
+required one contiguous sequence after sorting the four batches of
+64 allocations. Each task owned its indexes. It did not measure
+overlap or access one mutable index from multiple tasks.
+
+Both Release and Debug analyst suites passed 6,617 checks. Each
+reported 40 unavailable queries out of 87 worker handles and partial
+coverage. The full controller self-test and 12 record fixtures passed
+with 27,199 independent checks and all receipts. The default process
+tests and 186 public-content tests passed. These runs did not exercise
+AddressSanitizer.
+The default Release core suite ran the new test after the 122,548
+discovery checks. Two optional idle campaign tests and one delayed
+consumer test skipped because the corresponding saved input files
+were not supplied.
+
+### Separate device regression
+
+One preflight stopped at 8,078 MiB before loading a driver. After
+the core suite ended, six samples over 30 s showed 8,391–8,468 MiB.
+The newly linked test (`96E2F7A112DBE92B`) repeated the [callback
+connection checks](#callback-connection-controls-on-2026-12-30)
+against the same pinned test driver. All 24 trials passed with
+32 single-owner opens. The 2,772-byte report had the same SHA-256
+as the previous test. All 26 offline checks passed and 168 rehashed
+edits failed. Stop and deletion succeeded. No driver, registration,
+test process or matching CLR session remained. This trial checks the
+connection regression with controlled callback state. Query epoch
+allocation was tested separately in user mode. Gate 0 remains open.

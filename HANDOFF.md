@@ -1,5 +1,20 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P16 · 분석 인덱스 커서의 번역 단위 간 정렬
+
+`885cc3c5`에서 이어갔다. [컴파일러별 결과](docs/VALIDATION.md#query-epoch-alignment-on-2026-12-30)와 [독립 실행 절차](docs/MANUAL_TEST_CHECKLIST.md#query-epoch-alignment)를 참조한다.
+
+- **수정·검증** 동일 헤더만 사용하면 나타나지 않던 C4744를 컨트롤러 헤더와 인덱스 헤더를 따로 포함한 두 소스로 재현했다. 원자 카운터에 원래 타입의 정렬을 명시했다. Release x64 증분 링크에서 C4744가 20회에서 0회가 됐고 별도 비증분 링크에서도 없었다. 기본 코어 Release 검사에 `/GL /LTCG /WX` 회귀 시험을 추가했다.
+- **사용자 모드** MSVC 14.29와 14.44에서 각각 32회, 도구 체인별 인덱스 8,192개의 연속 세대 번호와 복사·이동·대입 시 이전 커서 거부를 확인했다. 14.29는 기본 SDK 선택 실패 후 해당 시험에만 설치된 22621 SDK를 지정했다. 분석 시험은 Release·Debug 각 6,617개를 통과했다. 두 실행 모두 작업자 핸들 87개 중 40개 조회 불가다. 코어 기본 절차에서 선택 기록 시험 3개를 건너뛰었다. 컨트롤러 전체·모의 기록 12회·기본 프로세스·공개 자료 회귀를 통과했다.
+- **실제 장치 별도 회귀** 한 번의 메모리 사전 중단 후 기준을 충족했다. 같은 장치에서 통제된 콜백 상태로 24건을 재확인했다. 이전과 보고서 해시가 같았고 장치·등록·프로세스·추적 정리를 확인했다. 실제 콜백 순회 중 교체와 ASan은 미검증이다.
+
+### 재개 순서
+
+1. 새 출력 경로의 Release x64 전체 빌드로 C4244·C4456·C4457과 C4744 재발 여부를 확인하고 형 변환과 지역 변수 가림을 정리한다. ASan 시작 오류는 SDK 선택과 런타임 초기화를 구분한다.
+2. 일반 후보 첫 성공·재방문, CID 중단 후 재시도 차단, 실제 콜백 수집 중 연결 교체, 대형 이미지와 미지원 재배치, 100 MiB 자연 교체·슬롯 재사용이 남았다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)을 따라 VS1~VS4, P07과 독립 평가를 이어간다. Gate 0은 진행 중이다.
+
+
 ## 2026-12-30 · Gate 0 P09/P16 · 콜백 수집 재개 시 연결 확인
 
 `d3f3c0cf`에서 이어갔다. [검증 근거](docs/VALIDATION.md#callback-connection-controls-on-2026-12-30), [재개 규칙](docs/ARCHITECTURE.md#callback-discovery-across-turns)과 [검사 명령](docs/COMMAND_REFERENCE.md#callback-connection-controls)을 참조한다.

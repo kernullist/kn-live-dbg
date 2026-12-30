@@ -31,7 +31,7 @@ and [portable replay validation](VALIDATION.md#portable-user-minidump-observatio
 
 | Implemented contract | Acceptance evidence |
 | --- | --- |
-| Scoped queries | Filter each endpoint before the result limit, retain the other endpoint of a matching relation, expose exact retained-scope counts and bounded continuation; test targets beyond 256 global results, paging, and stale cursors |
+| Scoped queries | Filter each endpoint before the result limit, retain the other endpoint of a matching relation, expose exact retained-scope counts and bounded continuation. Test targets beyond 256 global results, paging, stale cursors and [index ownership across translation units](VALIDATION.md#query-epoch-alignment-on-2026-12-30) |
 | Identity and time | Separate a canonical process key from optional identity assertions; keep delayed receipts without rolling the current view backward; test PID/address reuse and conflicting optional fields |
 | Durable evidence | Commit bounded, versioned bundles containing raw spans, validity and acquisition receipts; report missing/corrupt chunks and interrupted publication without claiming complete evidence |
 | Offline investigation | Query retained history and replay the available original evidence without opening a live device; explain each finding's evidence and unfulfilled requirements after expiry, eviction and restart |

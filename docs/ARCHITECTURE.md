@@ -8948,11 +8948,15 @@ relationships do not establish current execution or the actor that wrote memory.
 Cases and executable-region catalogs are finite current-state indexes. Case
 queries apply PID and role predicates to the same endpoint before limiting
 output, preserve both endpoints of matching relations, and count all matching
-cases in the retained fresh scope. Continuations bind the index epoch/revision,
-query time, filter and page size; mutation or expiry rejects a stale cursor
-instead of silently changing page membership. This is a query-scope contract,
-not a claim that collection was complete. JSONL and snapshots do not yet make
-every evicted relationship reconstructible; the
+cases in the retained fresh scope. Continuations bind the index epoch,
+revision, query time, filter and page size. Mutation or expiry rejects a
+stale cursor. Each index construction, copy, move or assignment draws a
+new epoch from a shared atomic counter within the controller. The counter
+declares its type's alignment explicitly so whole-program builds agree
+across translation units. Index access still requires serialization by
+the caller. The [cursor tests](MANUAL_TEST_CHECKLIST.md#query-epoch-alignment)
+measure ownership and page continuity. Collection gaps and evictions
+can prevent reconstruction even with JSONL and snapshots. The
 [retained investigation path](FEATURE_PLAN.md#retained-investigation-path) separates
 immutable evidence from the recent view.
 Process keys use boot identity, PID and nonzero creation time (the kernel uses

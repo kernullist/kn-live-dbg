@@ -516,7 +516,9 @@ public:
 
 private:
     void AdvanceRevision() { if (Revision != UINT64_MAX) { ++Revision; } }
-    inline static std::atomic<uint64_t> NextQueryEpoch{KmonHuntQueryEpochSeed()};
+    // Keep the inline counter's alignment explicit across LTCG inputs.
+    using EpochCounter = std::atomic<uint64_t>;
+    alignas(EpochCounter) inline static EpochCounter NextQueryEpoch{KmonHuntQueryEpochSeed()};
     // A reset, copy or move starts a distinct sequence namespace. The source
     // can still be used after a move, so two instances must never share it.
     struct IndexEpoch

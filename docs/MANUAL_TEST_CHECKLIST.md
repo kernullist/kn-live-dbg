@@ -801,6 +801,24 @@ it does not replace these live kernel integration checks.
 
 ## Driver-free gates
 
+### Query epoch alignment
+
+Run `tools/validate-query-epoch.ps1` on Windows x64 or use the default
+Release run of `tools/validate-kmon-core.ps1`. The dedicated test
+uses `/GL` and `/LTCG` with `/WX`. Debug and sanitizer runs of the
+core suite skip this additional build. Check both the standalone
+link and the Release controller link for C4744.
+
+The [direct caller](../tools/kmon-query-epoch-selftest.cpp) and
+[controller include path](../tools/kmon-query-epoch-peer.cpp)
+must share a counter. Continue a one-row page in the other translation
+unit. Keep the source cursor valid only on the original index.
+Require `stale_cursor` after copying, moving or assigning the same
+contents to a new owner. Four tasks allocate 64 indexes each. Sort
+the combined epochs and check every position. Keep these results
+separate from shared-index access, device and sanitizer tests.
+See the [compiler results](VALIDATION.md#query-epoch-alignment-on-2026-12-30).
+
 ### Inherited trace reads
 
 Run `tools/validate-execution-trace.ps1 -Cli $exe` to include the
