@@ -8,6 +8,13 @@ per-commit work logs have been removed from this roadmap.
 
 ## Retained investigation path
 
+
+The [controlled CID terminal-stop run](VALIDATION.md#cid-terminal-stop-with-native-reads-on-2026-12-30)
+retained the first failure and blocked a second attempt after actual
+native reads. The signal came from a local wrapper. KMON cancellation
+timing and a stop after a second attempt remain open.
+
+
 The [explicit clang-cl diagnostic builds](VALIDATION.md#explicit-clang-cl-diagnostics-on-2026-12-30)
 passed the simulated native-read and image-permission checks on this host.
 The process and core ASan suites still fail. Their root causes and complete

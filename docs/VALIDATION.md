@@ -41069,3 +41069,76 @@ in [the original run](#driver-pass-timing-on-2026-12-30).
 These checks used Windows x64 user-mode programs on this PC.
 No driver was loaded during this step. Full sanitizer coverage and
 the remaining Gate 0 device observations remain open.
+
+
+## CID terminal stop with native reads on 2026-12-30
+
+The controlled host test called `EnumerateCidProcessIds` through
+`ProcessInventoryMemory` and the actual `DeviceClient::ReadMemory`.
+It linked the current Release controller objects, whose executable
+digest starts with `F2DCFCB60704EEDE`. The final probe source and
+executable digests start with `57CAE479DF69E981` and `F251A442DE7E125F`.
+The two-row result digest starts with `841bcd4f03e22a29`. The source,
+loader, binaries, result and cleanup records remain in the local
+validation cache.
+
+### Acquisitions and comparison
+
+The unmodified test driver digest starts with `6AEDAE1BB6F25D60`.
+The host had TESTSIGNING enabled, VBS state 2 and security service 2.
+The loader matched the pinned WDK test signer. Authenticode reported
+`UnknownError` and the driver loaded successfully. This is a local
+test-signing observation.
+
+With no child workload, the preflight required 4 GiB of free physical
+memory for 30 seconds and 9 GiB of available commit. Six samples for
+the final run reported 8,382–8,402 MiB free. The normal CID control
+completed in one attempt with 45,668 reader calls, including three
+setup reads.
+
+A wrapper then admitted the three setup reads and 64 native reader
+calls in the first attempt. The next request latched a controlled
+terminal stop and returned unavailable data. The comparison used the
+same allowance with and without the retry-stop callback.
+
+| Observation | Callback omitted | Terminal-stop callback |
+| --- | --- | --- |
+| Native reader calls | 67 | 67 |
+| Wrapper refusals | 3 | 1 |
+| Attempts begun | 2 | 1 |
+| Retry checks | 1 | 1 |
+| First outcome | `thread_identity` | `thread_identity` |
+| Last outcome | `anchor_unavailable` | `thread_identity` |
+| Returned PID set | empty | empty |
+
+The first outcome marks the read-dependent classification stage reached
+when the wrapper stopped. It does not assert an identity change.
+The callback prevented the second attempt and retained the first
+observation. The comparison without that callback began a second
+attempt, whose anchor read was refused. An independent reader verified
+the saved result hash, both rows, their shared baseline, count
+conservation and preserved outcome. It rejected 11 altered controls.
+The probe's `published` field describes its returned PID vector.
+KMON's final publication check remains outside this collector-only run.
+
+### Failed probes and remaining coverage
+
+Two preliminary probes failed their own checks. A stop after one
+attempt read interrupted anchor acquisition before retry admission.
+The next probe reached retry admission but failed its assumed
+snapshot-outcome assertion. The final probe records the actual outcome
+and checks preservation, attempt count and publication. All three
+runs confirmed process exit, service stop and deletion. Final
+postchecks found no matching driver, registration, test process or CLR
+trace.
+
+The native reads and collector path were executed on this PC. The
+terminal signal and unavailable response were controlled by the local
+wrapper. KMON's naturally arriving cancellation, a stop after a second
+attempt and spontaneous device failures remain open. The existing
+31-pair simulated CID regression retains its separate scope.
+
+A further ASan comparison compiled the isolated discovery-scheduler
+self-test with the same clang-cl and `-O1` while omitting sanitizer
+instrumentation. It exited successfully. The instrumented exception
+failure recorded above remains unresolved.

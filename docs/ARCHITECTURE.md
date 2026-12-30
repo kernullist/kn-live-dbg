@@ -3822,6 +3822,15 @@ the same budget. Calls without the cross-view stop callback retain
 the original attempt limit. This check cannot interrupt an in-flight
 read or remove earlier refusals from the ledger.
 
+
+A [controlled native-reader comparison](VALIDATION.md#cid-terminal-stop-with-native-reads-on-2026-12-30)
+observed the callback preserve the first failed attempt and prevent
+a second one after an injected terminal stop. The same read allowance
+without the callback admitted a second attempt. The host run used
+the public collector API with a local wrapper. KMON cancellation
+timing and stop admission after a second attempt remain open.
+
+
 Only the last attempt can supply discovery hints. Classification counts
 include the System process when present. The published PID set excludes
 it and is withheld on a scan stop. These [progress records](COMMAND_REFERENCE.md#process-inventory-queries)

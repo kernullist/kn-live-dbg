@@ -65,6 +65,19 @@ report views, total requests, the shared admission ledger and
 a normal recovery without a stop. On-device, keep a retry stop
 separate from a failure on the third and final permitted attempt.
 
+
+For the [controlled native-reader comparison](VALIDATION.md#cid-terminal-stop-with-native-reads-on-2026-12-30),
+first require a complete normal collection and reconcile all reader
+calls with setup and attempt counts. Inject a terminal refusal after
+setup and an admitted first-attempt prefix. Preserve the actual first
+failure classification. Compare the callback with a control that
+omits it. For this prefix, require an empty returned PID vector, one
+attempt with the callback, and a later attempt in the control. Verify result
+hashes and source, loader and binary pins independently. Record a
+failure before retry admission as an inconclusive probe. Check KMON's
+final publication receipt in a separate run through that entry point.
+
+
 For an authorized live run, first verify the local symbol worker in the
 same execution context as the controller. Use owned extra PIDs including
 one repeated live PID and a child whose handle remains open after exit.
