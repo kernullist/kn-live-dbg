@@ -70,12 +70,23 @@ For the [controlled native-reader comparison](VALIDATION.md#cid-terminal-stop-wi
 first require a complete normal collection and reconcile all reader
 calls with setup and attempt counts. Inject a terminal refusal after
 setup and an admitted first-attempt prefix. Preserve the actual first
-failure classification. Compare the callback with a control that
-omits it. For this prefix, require an empty returned PID vector, one
+failure classification. Compare the callback with an always-false
+callback control. For this prefix, require an empty returned PID vector, one
 attempt with the callback, and a later attempt in the control. Verify result
 hashes and source, loader and binary pins independently. Record a
 failure before retry admission as an inconclusive probe. Check KMON's
 final publication receipt in a separate run through that entry point.
+
+For [second-attempt admission and publication](VALIDATION.md#second-cid-attempt-stop-and-publication-on-2026-12-30),
+allow recovery after an initial controlled read failure, then latch
+the terminal flag during the second attempt. Call the shared
+`CollectSupplement` path. Require two attempts with the terminal
+callback and three with the always-false control. Reconcile both
+callback checks and preserve the original second outcome. Extend the
+second prefix until the collector returns positive hints. Require
+a `cancelled` receipt that retains the observed count and publishes
+zero. Keep the wrapper's stop separate from natural KMON timing.
+
 
 
 For an authorized live run, first verify the local symbol worker in the

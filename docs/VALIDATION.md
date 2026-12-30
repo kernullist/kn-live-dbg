@@ -41099,9 +41099,10 @@ setup reads.
 A wrapper then admitted the three setup reads and 64 native reader
 calls in the first attempt. The next request latched a controlled
 terminal stop and returned unavailable data. The comparison used the
-same allowance with and without the retry-stop callback.
+same allowance with an always-false callback and a callback exposing
+the terminal stop.
 
-| Observation | Callback omitted | Terminal-stop callback |
+| Observation | Always-false callback | Terminal-stop callback |
 | --- | --- | --- |
 | Native reader calls | 67 | 67 |
 | Wrapper refusals | 3 | 1 |
@@ -41114,7 +41115,7 @@ same allowance with and without the retry-stop callback.
 The first outcome marks the read-dependent classification stage reached
 when the wrapper stopped. It does not assert an identity change.
 The callback prevented the second attempt and retained the first
-observation. The comparison without that callback began a second
+observation. The always-false callback control began a second
 attempt, whose anchor read was refused. An independent reader verified
 the saved result hash, both rows, their shared baseline, count
 conservation and preserved outcome. It rejected 11 altered controls.
@@ -41142,3 +41143,70 @@ A further ASan comparison compiled the isolated discovery-scheduler
 self-test with the same clang-cl and `-O1` while omitting sanitizer
 instrumentation. It exited successfully. The instrumented exception
 failure recorded above remains unresolved.
+
+
+## Second CID attempt stop and publication on 2026-12-30
+
+Two further host runs connected the same public CID collector to
+`process_inventory::CollectSupplement`. The native reader and current
+controller objects were unchanged. A local wrapper refused one read
+after setup and 64 admitted first-attempt reads without setting the
+terminal flag. This forced an incomplete attempt and allowed recovery.
+A later refusal in the second attempt set `cancelled`. Both callback
+variants were then compared through the real shared publication helper.
+
+The control callback always returned false. The terminal callback
+returned the wrapper's stopped state. Both callbacks were present and
+each was queried twice. The earlier comparison's table and instructions
+now use this precise description.
+
+### Empty and positive observation cases
+
+| Measurement | Short second prefix | Positive-hint second prefix |
+| --- | --- | --- |
+| Complete normal-control attempts | 1 | 1 |
+| Complete normal-control reader calls | 45,710 | 49,020 |
+| Setup reads | 3 | 3 |
+| Actual reader calls in either stopped variant | 131 | 2,051 |
+| Always-false control attempts | 3 | 3 |
+| Terminal callback attempts | 2 | 2 |
+| Always-false control wrapper refusals | 4 | 4 |
+| Terminal callback wrapper refusals | 2 | 2 |
+| Terminal callback receipt observed count | 0 | 3 |
+| Terminal callback receipt published count | 0 | 0 |
+| Rejected report alterations | 13 | 14 |
+
+In both cases the first two attempts ended at the `thread_identity`
+read-dependent stage. The always-false control admitted a third attempt
+and ended at `anchor_unavailable`. The terminal callback preserved the
+second attempt and prevented the third. The shared publication receipt
+recorded `cancelled` and incomplete collection.
+
+The positive-hint case reached a successful partial collector return
+with three observed PIDs. The publication helper retained that count
+and returned incomplete with zero published PIDs. The probe compared
+the receipt's observed count with the actual returned vector size.
+Only aggregate counts were written to the report.
+
+The short-prefix source, executable and result SHA-256 digests start
+with `C890D2265D20AECF`, `998D1B37346A5816` and `785d9eb98656f823`.
+The positive-hint digests start with `D934D798A9F68FC5`,
+`0E74F69CC2642E8C` and `08df9b96475a5c51`. The independent readers
+checked the saved result digests, both rows, original and second
+outcomes, request totals, callback counts and the stopped publication.
+Their alteration checks include lost stop flags and a missing positive
+observation count.
+
+### Cleanup and remaining coverage
+
+Both runs used the same pinned test-signed driver, with TESTSIGNING
+enabled and VBS state 2. The final run's six physical-memory samples
+were 7,950–8,102 MiB under the singleton 4 GiB preflight. Both probes
+exited successfully. Service stop, deletion, driver and registration
+absence, process exit and CLR trace cleanup passed.
+
+These are controlled interruptions of actual native reads and the
+shared publication function. The signals and refused responses came
+from a local wrapper. The asynchronous KMON loop's natural cancellation,
+a transient terminal signal and spontaneous device errors remain open.
+Gate 0 remains in progress.

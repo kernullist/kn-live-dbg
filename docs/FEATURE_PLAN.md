@@ -8,11 +8,17 @@ per-commit work logs have been removed from this roadmap.
 
 ## Retained investigation path
 
+The [second-attempt CID publication comparison](VALIDATION.md#second-cid-attempt-stop-and-publication-on-2026-12-30)
+blocked a third attempt after native reads and retained three observed
+hints with zero publication. The shared publication helper was exercised
+with a controlled local stop. Natural KMON cancellation remains open.
+
+
 
 The [controlled CID terminal-stop run](VALIDATION.md#cid-terminal-stop-with-native-reads-on-2026-12-30)
 retained the first failure and blocked a second attempt after actual
-native reads. The signal came from a local wrapper. KMON cancellation
-timing and a stop after a second attempt remain open.
+native reads. The signal came from a local wrapper. Natural KMON
+cancellation timing remains open.
 
 
 The [explicit clang-cl diagnostic builds](VALIDATION.md#explicit-clang-cl-diagnostics-on-2026-12-30)

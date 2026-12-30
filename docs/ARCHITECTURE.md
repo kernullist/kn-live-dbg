@@ -3826,9 +3826,15 @@ read or remove earlier refusals from the ledger.
 A [controlled native-reader comparison](VALIDATION.md#cid-terminal-stop-with-native-reads-on-2026-12-30)
 observed the callback preserve the first failed attempt and prevent
 a second one after an injected terminal stop. The same read allowance
-without the callback admitted a second attempt. The host run used
-the public collector API with a local wrapper. KMON cancellation
-timing and stop admission after a second attempt remain open.
+with an always-false callback admitted a second attempt. The host run used
+the public collector API with a local wrapper.
+
+The [second-attempt host comparison](VALIDATION.md#second-cid-attempt-stop-and-publication-on-2026-12-30)
+then exercised the shared publication helper after native acquisition.
+A terminal callback blocked the third attempt and retained the second
+failure. In the longer prefix, three observed PID hints remained in
+the receipt and zero were published. The cancellation source was a
+local wrapper. Natural KMON cancellation timing remains open.
 
 
 Only the last attempt can supply discovery hints. Classification counts
