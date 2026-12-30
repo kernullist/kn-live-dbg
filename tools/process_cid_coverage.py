@@ -110,6 +110,7 @@ def verify_supplement(extra, collector, totals, scan_stop):
           and (not refused or stopped),
           "supplementary coverage")
     counts = calls = successes = transferred = exact = sent = 0
+    deferred = None
     ids = set()
     mixed = False
     for row in outcomes:
@@ -127,7 +128,17 @@ def verify_supplement(extra, collector, totals, scan_stop):
               (row["invoked"] and number(transport) < 1 << 32 and type(delivered) is bool), "transport")
         if not row["invoked"]:
             check(row["transferred_bytes"] is None and row["backend_copy_attempted"] is None
-                  and row["source_epoch"] == "0" and row["side_effects_possible"] is False, "local refusal")
+                  and row["source_epoch"] == "0" and row["side_effects_possible"] is False
+                  and row["validation_reason"] == ""
+                  and row["cancellation_observed"] == (row["rejection"] == "cancelled")
+                  and row["operation_deadline_exceeded"] == (row["rejection"] == "deadline"), "local refusal")
+            check(row["state"] in ("skipped", "budget_deferred"), "local read state")
+            if row["state"] == "budget_deferred":
+                # Admit records one terminal row. Later requests cannot
+                # reserve another row, even in a subsequent retry.
+                check(deferred is None and n == 1 and stopped not in ("", "receipt_limit", "source_changed")
+                      and row["rejection"] == stopped, "admission stop")
+                deferred = key
         if row["rejection"] == "cancelled":
             check(row["cancellation_observed"], "cancellation")
         if row["rejection"] == "deadline":
@@ -159,8 +170,22 @@ def verify_supplement(extra, collector, totals, scan_stop):
     if mixed or omitted:
         return False, sent
     check(ids == set(range(1, len(ids) + 1)), "group order")
+    check(deferred is None or deferred == len(ids), "terminal admission group")
+    if stopped == "receipt_limit":
+        check(recorded == 131072 and refused > 0, "receipt limit")
+    if stopped in ("call_limit", "byte_limit"):
+        check(deferred is not None, "missing deferred receipt")
+        # The scan-wide budget may stop an operation before the smaller
+        # supplementary budget fills. Only apply local bounds otherwise.
+        if stopped != scan_stop:
+            if stopped == "call_limit":
+                check(invoked == extra["call_limit"], "local call limit")
+            else:
+                remaining = extra["byte_limit"] - charged
+                check(remaining < 4096 and requested - charged > remaining, "local byte limit")
     check(recorded + refused == requests and accepted == requests - failures
-          and charged <= requested and (invoked != requests or charged == requested), "CID reader totals")
+          and int(deferred is not None) <= requested - charged <= (requests - invoked) * (2**32 - 1),
+          "CID reader totals")
     return True, sent
 
 
@@ -172,7 +197,8 @@ class CidCoverage:
                            missing_history=0, unmatched_reads=0, complete=0, partial=0, failed=0, stopped=0,
                            setups={}, attempts=0, outcomes={}, stops={}, retries=0, recovered=0,
                            requests=0, requested_bytes=0, failed_requests=0, known_transports=0,
-                           matched_calls=0, matched_bytes=0, uncharged_requests=0,
+                           matched_calls=0, matched_bytes=0, uncharged_requests=0, uncharged_bytes=0,
+                           recorded_not_invoked=0, refused_without_record=0, invoked_failures=0,
                            observed=0, published=0, withheld=0, max_collector_ms=None)
 
     @staticmethod
@@ -237,6 +263,10 @@ class CidCoverage:
             r["matched_calls"] += extra["charged_calls"]
             r["matched_bytes"] += extra["charged_bytes"]
             r["uncharged_requests"] += totals[0] - extra["charged_calls"]
+            r["uncharged_bytes"] += totals[1] - extra["charged_bytes"]
+            r["recorded_not_invoked"] += extra["recorded"] - extra["invoked"]
+            r["refused_without_record"] += extra["refused"]
+            r["invoked_failures"] += extra["invoked"] - extra["accepted"]
         r["unmatched_reads"] += int(not matched)
         r["known_transports"] += sent
 
@@ -250,5 +280,11 @@ class CidCoverage:
             for key in ("observed", "published", "withheld"):
                 check(r[key] == batches["collectors"]["cid"][key], "publication counts")
         r["matched"] = recording["matched"] and not r["missing_history"] and not r["unmatched_reads"]
+        if r["matched"]:
+            check(r["requests"] - r["matched_calls"] == r["uncharged_requests"] ==
+                  r["recorded_not_invoked"] + r["refused_without_record"]
+                  and r["requested_bytes"] == r["matched_bytes"] + r["uncharged_bytes"]
+                  and r["failed_requests"] == r["uncharged_requests"] + r["invoked_failures"],
+                  "CID failure accounting")
         r["passed"] = r["matched"] and r["complete"] == r["operations"]
         return r

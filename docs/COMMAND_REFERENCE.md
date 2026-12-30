@@ -10781,8 +10781,9 @@ background copy to 100 MiB. Use four distinct files. The report binds
 both identical background copies and the ordinal ledger by digest.
 The concurrent profile expects two denied rounds, a 5,000 ms period
 and a 60,000 ms gap limit. Follow with ten allowed rounds for 24 or
-257 children, or 22 for 1,025. See the [24-child trial](VALIDATION.md#owned-visits-during-background-scans-on-2026-12-30)
-and the [257-child trial](VALIDATION.md#concurrent-257-child-roster-on-2026-12-30).
+257 children, or 22 for 1,025. See the [24-child trial](VALIDATION.md#owned-visits-during-background-scans-on-2026-12-30),
+[257-child trial](VALIDATION.md#concurrent-257-child-roster-on-2026-12-30)
+and [1,025-child trial](VALIDATION.md#concurrent-1025-child-roster-on-2026-12-30).
 Read `denied.expected` as a check that denied requests produced no
 visits. `control_passed` also requires FIFO admission, the allowed
 visits, at least 5,000 ms from finish to the next start and a positive
@@ -10863,6 +10864,22 @@ still requires the recording checks to pass. An unmet requirement
 returns 3 with the report. Contradictory evidence returns 1 and a
 missing required option returns 2. See the [device replay](VALIDATION.md#cid-coverage-across-scans-on-2026-12-30)
 for a file with complete CID coverage and no successful initial revisit.
+
+For matched CID charges the following counters distinguish failures.
+
+| Field | Meaning |
+| --- | --- |
+| `invoked_failures` | Invoked requests that the reader did not accept |
+| `recorded_not_invoked` | A recorded request with no invocation |
+| `refused_without_record` | A refusal counted outside the receipt list |
+| `uncharged_requests` | Sum of the two categories without an invocation |
+| `uncharged_bytes` | Requested bytes that were never charged to the supplement |
+
+`failed_requests` includes all three failure categories. Transport
+submission and request acceptance are independent. With incomplete
+or mixed groups the charge breakdown covers only matched operations.
+Check the [large roster result](VALIDATION.md#concurrent-1025-child-roster-on-2026-12-30)
+before treating the refusal field alone as a measure of lost requests.
 
 <a id="resident-image-progress"></a>
 

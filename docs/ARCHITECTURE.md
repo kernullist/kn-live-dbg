@@ -3824,6 +3824,23 @@ observations. Only compare collector start and end in the collector's
 own clock domain. [Replay results](VALIDATION.md#cid-coverage-across-scans-on-2026-12-30)
 show how a batch-only denominator misses interrupted attempts.
 
+For a fully described CID operation, a call that failed after
+invocation, a recorded refusal before invocation and a request refused
+without a receipt have distinct costs. Supplementary admission keeps
+one slot for a terminal refusal. Further calls after the stop increment
+the refusal count. Outcome IDs follow first occurrence even when
+serialization changes group order. A deferred terminal group must be
+a singleton with the last new ID. Local rejection flags must agree
+with the recorded reason.
+
+The shared supplement has room for 131,071 calls and 16 MiB of
+requested bytes. The enclosing scan can reach its own limit first.
+Where the scan reports a different stop or none, verify a local
+call-limit stop against the charged count. For a local byte-limit
+stop, a request of at most 4,096 bytes must be able to exceed the
+remaining capacity. The [1,025-child run](VALIDATION.md#concurrent-1025-child-roster-on-2026-12-30)
+shows the two recorded stops and subsequent unrecorded requests.
+
 ### Final resident image progress
 
 The [progress reader](../tools/kmon_image_progress.py) joins each

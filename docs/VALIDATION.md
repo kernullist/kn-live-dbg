@@ -40071,3 +40071,77 @@ recording, 64 complete details and one omission at 65 entries. The
 suite passed 455 policy and 1,552 scheduler checks, 19 CID pairs and
 1,110 CID mutations, 1,253 batches in 27 simulated sessions and
 1,792 residence histories. All 186 public-content tests passed.
+
+## Concurrent 1025-child roster on 2026-12-30
+
+**New device execution.** The [concurrent worker](COMMAND_REFERENCE.md#replay-owned-visits)
+used the same pinned test-signed driver, waiter, job memory cap, guard
+thresholds and 200-second elapsed limit as the [257-child trial](#concurrent-257-child-roster-on-2026-12-30).
+The private test build changed the child count and 22-round allowed
+profile. On this x64 build 28000 host the expected WDK test signer
+matched with local signature status `UnknownError` and VBS active.
+No production signature result is implied. Before loading, 34 samples
+had at least 8,417 MiB available. Additional checks through launch
+stayed above 8 GiB. The 1,025 children started in 9,531 ms. The
+observed job peak was 978,816 KiB. The sampled minimum available
+physical memory was 7,518 MiB.
+
+**Selected roster.** Both denied rounds returned no successful visits.
+There were 512 policy denials, 256 unavailable pairs, 769 children
+without an attempt and zero scalar reads. A fresh allowed history
+recorded 2,816 paired successes, 19,734 deferred slots, 33,814
+lookups and 56,320 scalar reads in 22 batches. The first full pass
+finished by batch 9 and every child repeated by batch 17. There were
+1,791 repeats, with two successes for 259 children and three for 766.
+FIFO admission held. The minimum wait was 5,016 ms and the longest
+scheduling gap was 45,640 ms. The selected control passed.
+
+Checking individual milliseconds reproduced 265 ms of combined
+overlap with eight ordinary scans. Among 1,024 overlapping pairs,
+six children had one, 131 had two and 252 had three. This gives 389
+distinct children and 383 with repeated overlaps. None of the denied
+pairs had measurable overlap. These intervals cannot establish device
+call concurrency or visibility in the ordinary selector.
+
+**Ordinary worker.** The 221,868-byte ordinal ledger and both
+7,190,077-byte copies of the 1,878-event recording matched the
+pinned report. There were no missing sequences or connection changes.
+All ten scans returned batches. Three candidates had a first success
+and left the cohort. None repeated. All 18 retained initial candidates
+waited until cutoff. The longest gap was 124,734 ms against 60,000 ms.
+The [image check](COMMAND_REFERENCE.md#resident-image-progress) counted
+ten resident entries, nine loaded, six attempted, four traversed and
+7,467 remaining ranges of 9,590. No current comparison was gap-free.
+The joint exit was 3.
+
+**CID limits.** Seven scans published complete CID results and scan 2
+published partial hints. Scans 1 and 10 reached the local supplementary
+call limit. Neither reported a whole-scan stop. Each had 131,071
+invocations, one additional local refusal with a receipt and two more
+requests counted after the stop. The reader matched 869,781 requests
+and 7,961,166 requested bytes to 869,775 charged calls and 7,960,110
+charged bytes. Of 11 failed requests, five followed invocation, two
+had local refusal receipts and four had no receipt. The latter six
+account for 1,056 uncharged bytes. Six retries yielded no additional
+complete scans. [CID accounting](ARCHITECTURE.md#cid-coverage-across-process-scans)
+matched while the coverage requirement failed.
+
+**Review.** A changed cancellation flag originally survived on a
+local call-limit refusal. After correction the reader rejected 24
+rehashed variants of the two interrupted collections in memory.
+A separate sum over the outcomes of all eight device recordings
+matched 23 failures after invocation, five local refusals with a
+receipt and four refusals without a receipt. This includes the earlier
+[six recordings](#cid-coverage-across-scans-on-2026-12-30).
+
+**Cleanup.** The monitor stopped in 3,609 ms. The final query saw
+the original connection epoch, one owner and writes disabled.
+All 1,025 children exited normally and the job reported zero active
+processes at 145,703 ms. Service stop, deletion and a separate check
+for the driver, registration, workers, children and CLR trace passed.
+
+**Simulation.** The Release process suite tested supplementary call
+and byte limits, an earlier scan-wide stop, and 24 inconsistent variants.
+It passed 19 CID pairs, 1,110 CID mutations, 1,001 overlap window
+combinations, 1,253 batches in 27 simulated sessions and 1,792
+residence histories. The 186 public-content tests passed.

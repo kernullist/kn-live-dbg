@@ -146,7 +146,67 @@ def coverage(records):
                               "uncharged_requests", "recovered", "matched", "passed")],
          [1, 1, 2, 3, 11, 3, 1, 1, True, False], "CID across all process attempts")
     same(result["known_transports"], result["requests"] - 1, "summary transports")
+    same([result[k] for k in ("recorded_not_invoked", "refused_without_record", "uncharged_bytes")],
+         [1, 0, 1], "single cancelled receipt")
     print("Simulated CID coverage passed across 21 operations and 16 batches")
+
+    # Model one invoked failure, one local denial, then two refusals.
+    # Groups are serialized in outcome order, independent of admission IDs.
+    for limit, calls, width, slack in (("call_limit", 131071, 8, 0), ("byte_limit", 4096, 4096, 0),
+                                       ("byte_limit", 4096, 4096, 4095)):
+        terminal = dict(denied, id=3, cancellation_observed=False, state="budget_deferred", rejection=limit)
+        ok = dict(group(1, width, True), count=calls - 1)
+        failed = group(2, width, False)
+        charged = calls * width - slack
+        extra = supplement([terminal, ok, failed], charged)
+        extra.update(recorded=calls + 1, refused=2, invoked=calls, charged_calls=calls,
+                     accepted=calls - 1, stopped=limit)
+        total = [calls + 3, charged + slack + 3, 4]
+
+        def validate(evidence, costs, scan_stop=""):
+            return API["verify_supplement"](evidence, {"stopped": limit}, costs, scan_stop)
+
+        same(validate(extra, total), (True, calls), "terminal admission")
+        case = copy.deepcopy(row)
+        case["stopped"] = limit
+        for k in ("setup_reads", "total_reads"):
+            case["cid_attempts"][k].update(requests=total[0], requested_bytes=total[1], failed=4)
+        single = API["CidCoverage"]()
+        single.add(dict(collectors=[{}, {}, {}, case]), extra, dict(stopped=""), 0)
+        r = single.finish(dict(batch_rows=0, incomplete_sources=dict(cid_table=0),
+                               collectors=dict(cid=dict(observed=0, published=0, withheld=0))),
+                          dict(operations=1, matched=True))
+        same([r[k] for k in ("recorded_not_invoked", "refused_without_record", "uncharged_bytes",
+                             "invoked_failures", "failed_requests", "matched", "passed")],
+             [1, 2, slack + 3, 1, 4, True, False], "terminal and later refusals")
+        fewer = copy.deepcopy(extra)
+        for key in ("invoked", "recorded", "charged_calls", "accepted"):
+            fewer[key] -= 1
+        fewer["outcomes"][1]["count"] -= 1
+        fewer["charged_bytes"] -= width
+        reduced = [total[0] - 1, total[1] - width, 4]
+        same(validate(fewer, reduced, limit), (True, calls - 1), "scan limit before local limit")
+        older = copy.deepcopy(extra)
+        older["outcomes"][0]["id"], older["outcomes"][1]["id"] = 1, 3
+        repeated = copy.deepcopy(extra)
+        repeated["outcomes"][0]["count"] = 2
+        repeated.update(recorded=calls + 2, refused=1)
+        skipped = copy.deepcopy(extra)
+        skipped["outcomes"][0]["state"] = "skipped"
+        cancelled = copy.deepcopy(extra)
+        cancelled["outcomes"][0]["cancellation_observed"] = True
+        expired = copy.deepcopy(extra)
+        expired["outcomes"][0]["operation_deadline_exceeded"] = True
+        for value, counts in ((fewer, reduced), (older, total), (repeated, total), (skipped, total),
+                              (cancelled, total), (expired, total),
+                              (extra, [total[0], charged + slack, 4]),
+                              (extra, [total[0], charged + 3 * 2**32, 4])):
+            try:
+                validate(value, counts)
+            except ValueError:
+                continue
+            raise AssertionError("accepted inconsistent admission")
+    print("Simulated supplementary limits passed, 24 inconsistent outcomes rejected")
 
 
 def main():

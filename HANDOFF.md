@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P01/P16 · 1,025개 동시 실행과 CID 호출 한도
+
+`999fbb91`에서 이어갔다. [실제 장치 시험과 정리](docs/VALIDATION.md#concurrent-1025-child-roster-on-2026-12-30), [동시 판독](docs/COMMAND_REFERENCE.md#replay-owned-visits)과 [CID 비용 대조](docs/COMMAND_REFERENCE.md#cid-coverage-across-scans)를 참조한다.
+
+- **실제 장치의 선택 집합**은 1,025개 전원이 9번째 배치까지 첫 성공, 17번째까지 재방문했다. 허용 22회에서 재방문 1,791회, 최대 간격 45,640ms다. 일반 검사와 한 번 이상 겹친 자식 389개 중 두 번 이상은 383개다. 자식 전원 정상 종료, 시험 서비스 삭제와 별도 정리 확인을 마쳤다.
+- **일반 KMON 미달**은 10회 모두 배치에 진입했으나 최초 18개 전원이 대기했고 최대 간격이 124,734ms였다. CID 완전 7회, 부분 1회, 보조 호출 한도 중단 2회였다. 합동 종료 코드 3이다. 이미지 10개도 현재 비교를 끝내지 못했다.
+- **판독기**는 CID 실패 11건을 호출 후 실패 5건, 호출 전 기록된 거부 2건, 이후 기록 없이 거부 4건으로 분리한다. 취소 표시를 잘못 허용하던 검사를 고쳐 원본 메모리 복사본 24건과 모의 변형 24건을 거부했다. 장치 기록 8개 대조, 기본 프로세스 검증과 공개 내용 시험 186건이 통과했다.
+
+### 재개 순서
+
+1. 보존 기록 8개에서 이미지 읽기 집합과 순회 명세의 게시·누락·종료를 대조한다. 기존 4개에서 각 5건씩 보존 승인 후 누락된 정확한 지점과 원본 보존·재생은 미검증이다.
+2. 고정 집합과 별도로 257·1,025 변동 집합의 기아 여부를 검증한다. 일반 후보 첫 성공·재방문, CID 미수집, 연결 교체, 100 MiB 자연 교체·슬롯 재사용, ASan 초기화 실패도 남아 있다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 운영·독립 평가를 이어간다. Gate 0은 진행 중이다.
+
 ## 2026-12-30 · Gate 0 P01/P16 · 257개 대기 자식과 일반 검사 동시 실행
 
 `7bd9b957`에서 이어갔다. [장치 실행·정리](docs/VALIDATION.md#concurrent-257-child-roster-on-2026-12-30), [판독 명령](docs/COMMAND_REFERENCE.md#replay-owned-visits)과 [집계 기준](docs/ARCHITECTURE.md#owned-visits-during-background-scans)을 참조한다.

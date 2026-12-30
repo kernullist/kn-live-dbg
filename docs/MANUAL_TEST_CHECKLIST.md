@@ -316,6 +316,13 @@ Check the union of the private before/after intervals and count distinct
 children with at least one and at least two positive overlaps. Rebuild
 these sets independently of the whole-batch totals. Include a zero-length
 pair, an endpoint-only intersection and a pair spanning two scans.
+For [1,025 children](VALIDATION.md#concurrent-1025-child-roster-on-2026-12-30)
+preserve the same job, memory and elapsed time guards. Allow two
+denied and 22 successful rounds on a fixed roster. Check CID
+requests against the ordinary scan's own limits. Separate charged
+failures, the recorded terminal refusal and later requests without
+a receipt. On a copy, change a local cancellation flag and recompute
+the digest. The CID reader must reject the contradictory result.
 
 **Closed sessions and controller tests**
 
