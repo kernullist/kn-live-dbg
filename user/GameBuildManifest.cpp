@@ -652,8 +652,8 @@ bool GameBuildManifestSelfTest()
     manifest.Machine = IMAGE_FILE_MACHINE_AMD64;
     manifest.ImageSize = 0x5000;
     manifest.ExecutableRanges.push_back({0x1000, 0x1000});
-    manifest.Objects.push_back({L"object", 0x3000, 0x40, false});
-    manifest.Vptrs.push_back({0, 0x20, 0x4000, {{0x1100, 0x40}}});
+    manifest.Objects.push_back({L"object", 0x3000, 0x40, false, {}});
+    manifest.Vptrs.push_back({0, 0x20, 0x4000, {{0x1100, 0x40}}, {}, 0});
     GameBuildManifest copy;
     const auto text = SerializeGameManifest(manifest);
     bool ok = ParseGameManifest(text, &copy, nullptr) && copy.Vptrs[0].Offset == 0x20 &&

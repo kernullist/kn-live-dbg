@@ -258,12 +258,19 @@ namespace commandinput
                 havePort = true;
             }
         }
-        for (const auto& [fingerprint, access] : principalAccess)
+        for (const auto& entry : principalAccess)
         {
             auto at = std::find_if(parsed.Principals.begin(), parsed.Principals.end(),
-                [&](const auto& grant) { return grant.Fingerprint == fingerprint; });
-            if (at == parsed.Principals.end()) { ok = false; break; }
-            at->Access = access;
+                [&entry](const auto& grant)
+                {
+                    return grant.Fingerprint == entry.first;
+                });
+            if (at == parsed.Principals.end())
+            {
+                ok = false;
+                break;
+            }
+            at->Access = entry.second;
         }
         if (!parsed.OperationJournalDirectory.empty() && !parsed.ObserveOnly) { ok = false; }
         if (parsed.OAuth.Enabled() && (!parsed.Tls || parsed.OAuth.Issuer.empty())) { ok = false; }

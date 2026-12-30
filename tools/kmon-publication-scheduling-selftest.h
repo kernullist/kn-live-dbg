@@ -421,10 +421,10 @@ inline bool KmonPublicationSchedulingSelfTest()
     KmonPublicationStamp stamp{{10, 20, true}, 30, true};
     timing.Admission(KmonPublicationFamily::Image, true);
     timing.Begin(KmonPublicationFamily::Image, stamp, 40, false, 1);
-    timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70});
-    timing.Finish(KmonPublicationFamily::Image, stamp, 40, 90, false, {true, false, false, 60, 0});
+    timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70, {}, {}});
+    timing.Finish(KmonPublicationFamily::Image, stamp, 40, 90, false, {true, false, false, 60, 0, {}, {}});
     timing.Finish(KmonPublicationFamily::Image, stamp, 40, 100, true, {});
-    timing.Finish(KmonPublicationFamily::Evidence, {{}, 30, true}, 40, 50, false, {true, false, true, 45, 0});
+    timing.Finish(KmonPublicationFamily::Evidence, {{}, 30, true}, 40, 50, false, {true, false, true, 45, 0, {}, {}});
     const auto normal = timing.Snapshot(KmonPublicationFamily::Image), stopped = timing.Snapshot(KmonPublicationFamily::Image, true);
     check(normal.Attempts == 2 && normal.Complete == 1 && normal.Partial == 1 && normal.Files == 2 && normal.Journals == 1 &&
         normal.InvalidClocks == 0 && stopped.Failed == 1 && stopped.Attempts == 1, "file-only and journal-qualified completion are distinct");
@@ -432,7 +432,7 @@ inline bool KmonPublicationSchedulingSelfTest()
     const auto validJson = timing.Json({}, 100);
     check(mcpjson::ValidateDocument(validJson) && validJson.find(L"\"active_family\":null") != std::wstring::npos,
         "bounded report and inactive state");
-    timing.Finish(KmonPublicationFamily::Page, {{50, 40, true}, 30, true}, 40, 60, false, {true, false, true, 70, 0});
+    timing.Finish(KmonPublicationFamily::Page, {{50, 40, true}, 30, true}, 40, 60, false, {true, false, true, 70, 0, {}, {}});
     timing.Finish(KmonPublicationFamily::Page, {}, 40, 39, false, {});
     check(timing.Snapshot(KmonPublicationFamily::Page).InvalidClocks == 3, "invalid acquisition, milestone and service clocks do not underflow");
     using Outcome = KmonPageWriteOutcome;
@@ -547,7 +547,7 @@ inline bool KmonPublicationSchedulingSelfTest()
         otherPage.Count == 1 && otherPage.Bytes == 8 && !onePage.Invalid, "one target cannot inherit another target page");
     const auto emptyArtifacts = timing.ArtifactJson(7);
     original.Reads.Shutdown = true;
-    timing.Finish(KmonPublicationFamily::Evidence, stamp, 40, 80, false, {true, false, true, 50, 0}, nullptr, &original);
+    timing.Finish(KmonPublicationFamily::Evidence, stamp, 40, 80, false, {true, false, true, 50, 0, {}, {}}, nullptr, &original);
     check(timing.ArtifactJson(7) != emptyArtifacts && mcpjson::ValidateDocument(timing.ArtifactJson(7)),
         "producer shutdown is accounted independently of writer dispatch");
     const auto emptySweeps = timing.SweepJson(7);
@@ -969,8 +969,8 @@ inline bool KmonPublicationSchedulingSelfTest()
         KmonDiagnosticBatch exampleDrain;
         exampleDrain.Start = 0; exampleDrain.Prepared = 1; exampleDrain.FirstCheckUs = 2; exampleDrain.End = 17;
         exampleDrain.ExitCheckUs = 16; exampleDrain.BudgetMs = 2;
-        exampleDrain.Add({1, 2, 3, 7, 385, 2, {2, 2}}, true);
-        exampleDrain.Add({2, 9, 11, 16, 384, 8, {8, 9}}, true);
+        exampleDrain.Add({1, 2, 3, 7, 385, 2, {2, 2}, {}, {}}, true);
+        exampleDrain.Add({2, 9, 11, 16, 384, 8, {8, 9}, {}, {}}, true);
         exampleDrain.EmptyLock = KmonDiagnosticPopLock{16, 17};
         KmonDiagnosticDrainStats drainStats;
         drainStats.Record(exampleDrain, {});
@@ -994,7 +994,7 @@ inline bool KmonPublicationSchedulingSelfTest()
         late.EmptyLock = KmonDiagnosticPopLock{16, 18};
         check(!late.Ordered({}), "empty acquisition follows drain end");
         late = exampleDrain;
-        late.Add({3, 16, 16, 16, 383, 16, {16, 17}}, true);
+        late.Add({3, 16, 16, 16, 383, 16, {16, 17}, {}, {}}, true);
         check(!late.Ordered({}), "removal before lock acquisition");
         late = exampleDrain;
         late.FirstCheckUs = 3;
@@ -1022,14 +1022,14 @@ inline bool KmonPublicationSchedulingSelfTest()
             timedDrain.BudgetMs = 25;
             check(timedDrain.AllowPop(originUs + 19550), "19,550 us leaves time in the diagnostic slice");
             timedDrain.Add({1, originUs + 19551, originUs + 19551, originUs + 24999, 2, originUs + 19550,
-                {originUs + 19550, originUs + 19551}}, true);
+                {originUs + 19550, originUs + 19551}, {}, {}}, true);
             check(timedDrain.AllowPop(originUs + 24999), "last microsecond permits a cooperative attempt");
             timedDrain.Add({2, originUs + 25000, originUs + 25000, originUs + 25000, 1, originUs + 24999,
-                {originUs + 24999, originUs + 25000}}, true);
+                {originUs + 24999, originUs + 25000}, {}, {}}, true);
             check(!timedDrain.AllowPop(originUs + 25000) && timedDrain.Ordered({}) &&
                 timedDrain.Reason == KmonDiagnosticBatch::Exit::Budget, "no admission at equality");
             auto badTiming = timedDrain;
-            badTiming.Add({3, timedDrain.End, timedDrain.End, timedDrain.End, 1, timedDrain.End}, false);
+            badTiming.Add({3, timedDrain.End, timedDrain.End, timedDrain.End, 1, timedDrain.End, {}, {}, {}}, false);
             check(!badTiming.Ordered({}), "a late second check cannot use the first pop's allowance");
         }
         check(KmonDiagnosticElapsedMs(99, 98) == UINT64_MAX &&
@@ -1038,7 +1038,7 @@ inline bool KmonPublicationSchedulingSelfTest()
         drainStats.Record(noBudget, 23);
         noBudget.Reason = KmonDiagnosticBatch::Exit::Limit;
         drainStats.Record(noBudget, 20);
-        exampleDrain.Add({3, 15, 16, 17, 383, 15}, false);
+        exampleDrain.Add({3, 15, 16, 17, 383, 15, {}, {}, {}}, false);
         drainStats.Record(exampleDrain, {});
         check(drainStats.Invalid == 3 && drainStats.Duration.Samples == 2,
             "overlapping drain or record and false capacity exit cannot add samples");
@@ -1047,7 +1047,7 @@ inline bool KmonPublicationSchedulingSelfTest()
     timing.SetPageWait(0);
     check(timing.PageWait().has_value() && timing.PageJson(7).find(L"\"active_wait_since_us\":\"0\"") != std::wstring::npos,
         "active reporting wait is observable even at tick zero");
-    timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, true, {true, false, true, 50, 0}, &page);
+    timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, true, {true, false, true, 50, 0, {}, {}}, &page);
     check(timing.PageJson(7) != emptyPages && timing.PageJson(7).find(L"\"writer_shutdown\":\"1\"") != std::wstring::npos,
         "writer-only drain is visible");
     std::atomic<bool> done{false};
@@ -1082,14 +1082,14 @@ inline bool KmonPublicationSchedulingSelfTest()
     const bool started = observed(readerReady);
     for (unsigned i = 0; i < 100; ++i)
     {
-        timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
+        timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90, {}, {}});
         KmonDiagnosticBatch liveDrain;
         liveDrain.BudgetMs = 10; liveDrain.ExitCheckUs = 0;
         timing.RecordDrain(liveDrain);
         timing.SetPageWait(50);
-        timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
+        timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0, {}, {}}, &page);
         timing.PageReceipt(false, true);
-        timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70}, nullptr, &image);
+        timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70, {}, {}}, nullptr, &image);
     }
     const bool overlapped = observed(observedMiddle);
     KmonDiagnosticTail heldTail;
@@ -1106,14 +1106,14 @@ inline bool KmonPublicationSchedulingSelfTest()
         heldTail.End[KmonDiagnosticTail::StatusBuild].has_value(), "one coherent copy feeds every publication report");
     for (unsigned i = 100; i < 200; ++i)
     {
-        timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
+        timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90, {}, {}});
         KmonDiagnosticBatch liveDrain;
         liveDrain.BudgetMs = 10; liveDrain.ExitCheckUs = 0;
         timing.RecordDrain(liveDrain);
         timing.SetPageWait(50);
-        timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
+        timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0, {}, {}}, &page);
         timing.PageReceipt(false, true);
-        timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70}, nullptr, &image);
+        timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70, {}, {}}, nullptr, &image);
     }
     done.store(true); reader.join();
     check(started && overlapped && valid.load() && timing.Snapshot(KmonPublicationFamily::Irp).Complete == 200,
@@ -1195,13 +1195,13 @@ inline std::wstring PublicationSchedulingFixturesJson()
                 timing.Begin(KmonPublicationFamily::Image, stamp, 32, false, 0);
                 timing.Finish(KmonPublicationFamily::Image, stamp, 32, 36, false,
                     (name == L"failed" || name == L"auxiliary_only") ? KmonPublicationResult{} :
-                    name == L"journal_only" ? KmonPublicationResult{false, true, false, 0, 35} :
-                    name == L"partial_job" ? KmonPublicationResult{true, false, false, 33, 0} : KmonPublicationResult{true, true, true, 33, 35});
+                    name == L"journal_only" ? KmonPublicationResult{false, true, false, 0, 35, {}, {}} :
+                    name == L"partial_job" ? KmonPublicationResult{true, false, false, 33, 0, {}, {}} : KmonPublicationResult{true, true, true, 33, 35, {}, {}});
                 if (name == L"complete")
                 {
                     // Dispatch order is not acquisition order, and tick zero is valid.
                     timing.Admission(KmonPublicationFamily::Page, true);
-                    timing.Finish(KmonPublicationFamily::Page, {{0, 5, true}, 31, true}, 36, 38, true, {true, false, true, 37, 0});
+                    timing.Finish(KmonPublicationFamily::Page, {{0, 5, true}, 31, true}, 36, 38, true, {true, false, true, 37, 0, {}, {}});
                 }
             }
         }
@@ -1215,7 +1215,7 @@ inline std::wstring PublicationSchedulingFixturesJson()
                 const uint64_t start = 40 + 10 * i;
                 const bool required = name != L"optional_irp" || i != 2;
                 timing.BeginClose(phase, start, required);
-                auto result = KmonPublicationResult{i != 0, i >= 2, true, start + 2, start + 4};
+                auto result = KmonPublicationResult{i != 0, i >= 2, true, start + 2, start + 4, {}, {}};
                 if (!required || name == L"failed" || name == L"journal_only" || name == L"failed_closure" || name == L"auxiliary_only") { result = {}; }
                 if (name == L"invalid_closure" && i == 3) { result.JournalMs = start - 1; }
                 timing.FinishClose(phase, start + 6, result);

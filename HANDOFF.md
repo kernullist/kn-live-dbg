@@ -1,5 +1,22 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P16 · 명시적 clang-cl ASan 진단 경로
+
+`31de87f0`에서 이어갔다. [컴파일러별 결과](docs/VALIDATION.md#explicit-clang-cl-diagnostics-on-2026-12-30)와 [실행 절차](docs/MANUAL_TEST_CHECKLIST.md#explicit-clang-cl-sanitizer-diagnostics)를 참조한다.
+
+- **구현·적대적 재검토** 프로세스·네이티브 읽기·코어 검증에 `-Sanitize -ClangCl` 명시 선택을 추가했다. 선택 배포본의 ASan DLL과 라이브러리를 확인하고 복사 해시와 실행 파일의 DLL 의존성을 검사한다. 옵션·경로·컴파일 실패 및 성공 통제 7개가 통과했다. 공백 경로, 실패 뒤 기존 실행 파일 보존과 환경 변수 복원을 확인했다.
+- **C++17 회귀** 리스너의 구조적 바인딩 캡처를 C++17에 맞게 고쳤다. 모의 읽기의 미사용 요청 사본과 자체 시험의 누락 필드 초기화를 정리했다. 경고를 오류로 처리하는 옵션을 유지했다.
+- **통과** 기본 프로세스·네이티브 읽기·Release 코어, 공개 자료 186개, 컨트롤러 전체 자체 시험과 모의 기록 12회가 통과했다. 코어는 선택 기록 시험 3개를 건너뛰었고 탐색 스케줄링 122,548개와 번역 단위 간 세대 번호 검사를 통과했다. clang-cl ASan 네이티브 읽기는 진단 옵션에서도 통과했다. 이미지 권한 11개 보고서와 변조 51개를 독립 검증했다.
+- **미통과·미검증** 프로세스 ASan은 JSON 하위 프로세스가 간헐적으로 `0xC0000005`로 종료된다. 코어 ASan은 의도적 예외 구간에서 실패하며 스케줄러 헤더만 포함한 프로그램에서도 재현됐다. 최소 시작 프로그램 32회와 단순 예외 통제는 통과했다. 격리된 구버전 C++ 런타임에서도 실패가 재현돼 원인은 미확정이다. 이 두 ASan 시험과 전체 Gate 0은 진행 중이다.
+
+### 재개 순서
+
+1. 프로세스 ASan의 간헐 실패와 코어 ASan의 예외 처리 실패를 각각 재현한다. 기본 MSVC·네이티브 ASan 통과 범위를 유지하고 실패 구간과 종료값을 확인한다.
+2. 일반 후보의 첫 성공과 재방문, CID 중단 후 재시도 차단, 실제 콜백 수집 중 연결 교체, 대형 이미지와 미지원 재배치, 100 MiB 자연 교체·슬롯 재사용이 남았다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)을 따라 VS1~VS4, P07과 독립 평가를 이어간다. 주간 사용량이 2% 이하로 남으면 완료·남은·미검증 항목을 이 문서 상단에 기록하고 `main` 커밋·푸시와 원격 동기화를 확인한 뒤 일시 중지한다.
+
+
+
 ## 2026-12-30 · Gate 0 P13/P16 · 컨트롤러 빌드 경고와 파일 이름 변경 회귀
 
 `661c6782`에서 이어갔다. [전체 빌드와 실측 범위](docs/VALIDATION.md#controller-compiler-diagnostics-on-2026-12-30), [관측 계약](docs/ARCHITECTURE.md#ntfs-rename-notifications-and-the-waiting-request)과 [회귀 시험](docs/MANUAL_TEST_CHECKLIST.md#rename-reference-and-boot-trace)을 참조한다.

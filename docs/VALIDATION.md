@@ -40983,3 +40983,89 @@ and the 186 public-content tests passed.
 These are user-mode tests on the host. No driver was loaded for
 this step. A matching kernel boot trace, the kernel signaling thread,
 the target IRP generation and full device coverage remain open.
+
+## Explicit clang-cl diagnostics on 2026-12-30
+
+The three standalone process, native-read and core scripts can select
+`clang-cl.exe` explicitly with `-Sanitize -ClangCl`. Their default
+MSVC commands retain their existing entry points. Clang-cl uses the
+selected compiler's resource directory, x64 ASan import libraries,
+the matching copied DLL, `/MD`, `-O1`, frame pointers and preserved
+sibling calls. The generated build verifies the executable's ASan
+DLL dependency with `dumpbin` before any test is run. Debug requests,
+an unpaired compiler option and incomplete toolchains fail.
+
+### Implementation checks
+
+* Seven isolated build controls passed. They cover the missing
+  sanitizer switch, Debug, an absent compiler, a wrong compiler name,
+  a missing source, and plain MSVC and clang-cl positive controls.
+  The two positive controls compiled and ran inside a path containing
+  spaces. Each rejected build preserved the saved stale executable
+  digest. A compile failure restored the caller's compiler environment
+  variable, including its literal percent and exclamation characters.
+* Strict clang-cl compilation exposed a C++20 structured-binding
+  capture in the C++17 listener parser. Capturing the map entry
+  preserves the principal fingerprint and access mapping. The
+  controller's 3,116 command checks passed. The synthetic native-read
+  source no longer stores an unused request copy. The publication and
+  manifest self-tests explicitly initialize their optional aggregate
+  fields. `/W4 /WX` remains enabled.
+* The final Release x64 controller build completed without compiler
+  warnings. Its digest starts with `F2DCFCB60704EEDE`. All controller
+  self-tests passed, including 581 console, 114 timeline and 155 MCP
+  checks. All 12 simulated recording trials passed 27,172 replay
+  checks. The default process, native-read and Release core suites
+  passed. The core run retained three skipped optional saved-recording
+  checks and passed 122,548 discovery-scheduling checks and the
+  two-translation-unit query-epoch test. Public-content tests
+  passed all 186 cases.
+
+### Sanitizer results and unresolved failures
+
+The tested distribution was the official Windows x64 LLVM 23.1.7
+archive. Its SHA-256 starts with `525654af41500b4e`. The compiler and
+ASan DLL digests start with `91BE9FCA29B5750B` and `D8833242715CBE74`.
+The archive, compiler, ASan libraries, DLL and symbolizer were checked
+locally. The [LLVM release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7)
+identifies the distribution. Diagnostic build options follow the
+[LLVM ASan documentation](https://clang.llvm.org/docs/AddressSanitizer.html).
+
+* **Native-read passed.** Both the first optimized run and the
+  final diagnostic-options run passed 2,304 read, 305 permission,
+  180 process-root, 1,320 translation, 341 entry-pair and 5,845 image-series
+  controls. Independent readers checked 14 source/status observations,
+  11 permission reports and 51 rejected permission alterations,
+  14 root reports and 20 rejected alterations, seven translation
+  reports and 25 rejected alterations, 27 paired reports with 40
+  rejected alterations and 3,530 omissions, and 260 image slices.
+  The source and transport observations in these runs were simulated.
+* **Process suite failed.** Policy and scheduler controls passed
+  455 and 1,552 checks. A later JSON child exited with `0xC0000005`.
+  The original failure occurred in `--discovery-json` and the final
+  diagnostic build failed in `--owners-json`. In two bounded
+  discovery repeats, six identical outputs preceded a failure.
+  The verbose failing run had already reported `AddressSanitizer Init done`.
+  This suite has no complete sanitizer pass.
+* **Core suite failed.** Both optimized and diagnostic builds stopped
+  during an intentional scheduler fault with a read access violation
+  in `VCRUNTIME140.dll` exception handling. A standalone executable
+  containing only the real discovery-scheduler self-test reproduced
+  the failure. A simple throw/catch program with stack and vector
+  locals passed in both plain MSVC and clang-cl ASan builds.
+  The minimal startup probe passed 32 repetitions. These positive
+  controls do not resolve the scheduler failure.
+* **Runtime comparison.** The system C++ runtime reported
+  14.51.36247.0. Copying ten files from the installed MSVC 14.44
+  redistributable into the isolated discovery probe directory
+  reproduced the failure in that local runtime. The root cause
+  remains unverified. A separate unoptimized discovery build
+  exited with `0xC0000409`. Selecting the installed MSVC linker
+  for the optimized clang-cl probe reproduced the exception failure.
+  Every suite retained its required exception and sanitizer checks.
+
+The earlier MSVC 14.29 and 14.44 startup failures remain recorded
+in [the original run](#driver-pass-timing-on-2026-12-30).
+These checks used Windows x64 user-mode programs on this PC.
+No driver was loaded during this step. Full sanitizer coverage and
+the remaining Gate 0 device observations remain open.

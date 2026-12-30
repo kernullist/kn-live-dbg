@@ -8,6 +8,12 @@ per-commit work logs have been removed from this roadmap.
 
 ## Retained investigation path
 
+The [explicit clang-cl diagnostic builds](VALIDATION.md#explicit-clang-cl-diagnostics-on-2026-12-30)
+passed the simulated native-read and image-permission checks on this host.
+The process and core ASan suites still fail. Their root causes and complete
+sanitizer coverage remain open alongside the Gate 0 device observations.
+
+
 The implemented investigation path connects admitted hunting receipts to
 retained raw bytes, identity, slots and coverage. The offline reader can query
 those publications after the recent index expires or the monitor exits, then

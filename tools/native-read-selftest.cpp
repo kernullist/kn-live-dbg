@@ -98,7 +98,7 @@ namespace
     {
     public:
         explicit Source(NativeReadObservation native, const KNDBG_OBSERVATION_READ_REQUEST& request)
-            : Native(std::move(native)), Input(request)
+            : Native(std::move(native))
         {
             Caps.SourceId = L"synthetic_native:" + std::to_wstring(request.Kind);
             Caps.Consistency = L"single_read";
@@ -111,7 +111,6 @@ namespace
         }
     private:
         NativeReadObservation Native;
-        KNDBG_OBSERVATION_READ_REQUEST Input;
         ObservationSourceCapabilities Caps;
     };
 

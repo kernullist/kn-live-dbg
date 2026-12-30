@@ -801,6 +801,33 @@ it does not replace these live kernel integration checks.
 
 ## Driver-free gates
 
+### Explicit clang-cl sanitizer diagnostics
+
+The hidden-process, native-read and core validation scripts accept an
+explicit `-Sanitize -ClangCl <absolute-path-to-clang-cl.exe>` pair.
+Use a trusted, complete Windows x64 LLVM distribution. The compiler
+must report one absolute resource directory containing the matching
+ASan DLL and import libraries. The build checks the copied DLL digest
+and the executable's ASan DLL dependency. A Debug clang-cl request
+fails before creating build output because this path requires `/MD`.
+
+For a device-free native-read run, use the repository root.
+
+```powershell
+$compiler = (Resolve-Path -LiteralPath '.build\kits\llvm\bin\clang-cl.exe').Path
+pwsh -NoProfile -File tools/validate-native-read.ps1 -Sanitize -ClangCl $compiler
+```
+
+Replace the example compiler location with the verified local distribution.
+The selected compiler uses `-O1`, frame pointers and preserved sibling calls
+for diagnostics. Each suite writes to its own `Release-asan-clang` directory.
+Compiler, dependency and child-process failures must fail the caller.
+Keep the original exit status and ASan report. Classify a failed runtime
+or suite as unverified sanitizer coverage. The core suite retains its
+three optional saved-recording checks when the inputs are absent.
+See the [host results](VALIDATION.md#explicit-clang-cl-diagnostics-on-2026-12-30).
+
+
 ### Rename reference and boot trace
 
 Run the [NTFS comparison](VALIDATION.md#directory-renames-observed-in-a-waiting-request)
