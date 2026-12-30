@@ -39238,3 +39238,81 @@ matched their EFS exports with no drops or rotations. The reader
 rejected 51 independently rehashed edits of the first two recordings.
 Both temporary driver registrations were removed. No matching driver,
 test process or CLR session remained.
+
+## Driver pass timing on 2026-12-30
+
+**Device comparison.** Two fresh runs used the read-only setup
+from the [CPU trials](#cpu-integrity-continuations-on-2026-12-29).
+The same local runner linked the x64 Release objects from `9130dbe1`
+and then the instrumented objects. Its SHA-256 prefixes were
+`8925E6E60F9918F1` and `5577BED98D3500DE`. The test-signed driver
+was unchanged. The host reported the same untrusted test signature
+status. The interval stayed at 5,000 ms and expiry at 10,000 ms.
+
+The runner requested stop on a second CPU start after a page pass,
+48 process scans, 64 MiB of output, rotation, unexpected process
+logging or 420 s of active monitoring, whichever came first. The
+supervisor allowed 600 s including startup and teardown. These runs
+ended on the CPU and page condition. Times below are milliseconds.
+
+| Build | Active / stop | Attempts / batches | Peer attempts | Max queue / dispatch gap | Rows / bytes |
+|---|---:|---:|---:|---:|---:|
+| Prior | 197,265 / 3,157 | 14 / 12 | 59 | 25,422 / 35,875 | 2,289 / 9,378,876 |
+| Timed | 142,500 / 4,109 | 12 / 10 | 55 | 22,625 / 31,578 | 2,182 / 8,018,001 |
+
+Both runs reached all ten groups and 19 of 26 phases. CPU integrity
+recorded four continuations, one return and a cancellation in each.
+Both `orphan_pages` and `module_inventory` returned once per run.
+These are dispatch results. They do not certify complete page or
+module coverage. The workloads varied and cannot establish a speedup.
+
+In the prior run the sixth wait overlapped `unbacked_drivers` for
+13,562 of 13,781 ms. In the timed run the fifth wait overlapped
+that phase for 8,453 of 8,688 ms. The [last driver attempt](COMMAND_REFERENCE.md#candidate-discovery-timing)
+took 9,859 ms. The process scan started, then expired after 2,594 ms
+with no charged calls. The driver phase returned normally despite a
+false result from the type list.
+
+| Timed call | Duration | Overlap with fifth wait | Result |
+|---|---:|---:|---|
+| Module refresh | 0 | 0 | True |
+| Driver directory | 3,500 | 2,094 | True |
+| Device back-references | 3,625 | 3,625 | True |
+| Type list | 2,719 | 2,719 | False |
+| Outside calls | 15 | 15 | No function result |
+
+The last dispatch expired before entry in each run. The sole
+`hook_callbacks` attempt took 26,563 and 23,515 ms. Its overlap
+with those waits was 25,219 and 22,422 ms respectively. The prior
+run also expired before entry on its sixth attempt. The timed run
+included one incomplete CID inventory. Nine active first observations
+in the prior run and zero in the timed run produced no revisits.
+All 18 and 17 retained initial candidates still waited for a first
+observation. The files matched the EFS exports with consecutive
+sequences and no drops or rotation. Both strict replays matched
+the schedule and returned 3 with the 60 s and initial revisit
+requirements. Both driver registrations were removed. No matching
+driver, helper process or CLR session remained.
+
+**Offline checks.** The recording reader rejected 28 independently
+rehashed edits to a copy of the timed recording. Synthetic tests
+covered earlier waits, a touching boundary, false and absent calls,
+cancellation, retry, faults, clock rollback and reset. Review added
+checks for a truncated successful prefix and overlap with *any*
+process callback. The candidate suite passed 1,253 simulated batches,
+1,792 residence schedules, 30 partitions and 99 scheduled scans.
+
+The Release controller (`F898512DBA67D449`) passed 581 console,
+114 timeline, 127 image-read and 3,116 command checks. All 12
+recording trials, 27,185 replay checks and eight image controls
+passed. The default Release core suite passed, including 432 native
+scheduling checks. Two optional saved pressure inputs were skipped.
+The independent scheduler checked 105,885 core conditions
+and 28 with an unopened controller. All 186 public-content tests
+passed. The controller build retained C4457 and C4244 warnings.
+
+The optional sanitizer run selected MSVC 14.29. Supplying the
+installed 22621 UCRT headers and libraries to the compiler resolved
+the missing headers. Startup failed with `0xC0000142`. A separate
+MSVC 14.44 build failed at `interception_win.cpp:193` before tests.
+Neither run qualifies as sanitizer coverage.

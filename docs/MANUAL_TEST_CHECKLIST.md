@@ -418,6 +418,15 @@ file digest and source evidence for that case.
   analysis as well as inside one section. Inject an indivisible delay,
   loss of binding, exceptions and stop. Confirm the next session starts
   at zero and the page phase following a completed pass can still run.
+- For [driver pass timing](COMMAND_REFERENCE.md#candidate-discovery-timing)
+  keep the 5 s delay and 10 s age limit. Allow time for initialization
+  and teardown outside the active window. Compare a longer run before
+  and after instrumentation. Check the first CPU return, subsequent
+  page and module dispatches, phase counts, expired waits, calls and
+  time outside calls. Verify the overlap against the original budget
+  rows, including earlier waits. Test skipped and zero-duration calls,
+  false results, cancellation, exceptions, a retry and reset separately.
+  Mutate intervals and phase counts and recompute the test digests.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check

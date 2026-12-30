@@ -1,5 +1,6 @@
 #pragma once
 #include "KmonCaptureScheduling.h"
+#include "KmonDriverPassTiming.h"
 #include <exception>
 #include <memory>
 
@@ -81,6 +82,15 @@ public:
         else { g.Requested = true; g.RequestDue = due; }
     }
     bool HasRequest(KmonDiscoveryGroup group) const { return State->Groups[static_cast<size_t>(group)].Requested; }
+    template<class Clock, class Operation>
+    bool MeasureDriverCall(KmonDriverPassTiming::Call call, Clock clock, Operation operation)
+    {
+        if (State->Active != KmonDiscoveryPhase::UnbackedDrivers)
+        {
+            return operation();
+        }
+        return State->DriverPass.Measure(call, clock, operation);
+    }
     // Retain only an ordinal. Each entry must rebind before running a
     // section. Failed setup and exceptions leave no cursor for a new cycle.
     template<class Prepare, class Execute, class Yield, class Stopping, class Clock>
@@ -236,9 +246,19 @@ public:
                 auto& p = s.Phases[phase];
                 if (p.Attempts && now >= p.LastAttempt) { p.Gap.Add(now - p.LastAttempt); }
                 ++p.Attempts; p.LastAttempt = now;
+                const bool driverPass = s.Active == KmonDiscoveryPhase::UnbackedDrivers;
+                if (driverPass)
+                {
+                    s.DriverPass.Start(p.Attempts, now);
+                }
                 const auto finish = [&](bool fault)
                 {
                     const auto end = sample();
+                    if (driverPass)
+                    {
+                        using Outcome = KmonDriverPassTiming::Outcome;
+                        s.DriverPass.Finish(end, fault ? Outcome::Faulted : Outcome::Returned, valid);
+                    }
                     s.Active = KmonDiscoveryPhase::None;
                     if (fault) { ++p.Faults; } else { ++p.Returned; }
                     g.CycleFault = g.CycleFault || fault; g.CycleInvalid = g.CycleInvalid || !valid;
@@ -274,6 +294,10 @@ public:
                     const auto end = sample();
                     --g.NextPhase;
                     const bool continued = result == KmonDiscoveryDispatch::Continued;
+                    if (driverPass)
+                    {
+                        s.DriverPass.Finish(end, KmonDriverPassTiming::Outcome::Cancelled, valid && !continued);
+                    }
                     if (continued) { ++p.Continued; } else { ++p.Cancelled; ++s.Cancelled; }
                     s.Active = KmonDiscoveryPhase::None;
                     g.CycleInvalid = g.CycleInvalid || !valid;
@@ -347,6 +371,7 @@ public:
             L",\"requests\":" + n(s.Requests) + L",\"next_group\":" + mcpjson::Quote(KmonDiscoveryDefinitions[s.Next].Name) +
             L",\"last_was_hidden\":" + b(s.LastWasHidden) +
             L",\"cpu_next_section\":" + n(s.CpuNext) +
+            L",\"last_driver_pass\":" + s.DriverPass.Json() +
             L",\"active_phase\":" + (s.Active == KmonDiscoveryPhase::None ? L"null" : mcpjson::Quote(KmonDiscoveryPhaseNames[static_cast<size_t>(s.Active)])) +
             L",\"active_service_ms\":" + (s.Active != KmonDiscoveryPhase::None && now >= s.ActiveSince ? n(now - s.ActiveSince) : L"null") +
             L",\"turn_service\":" + h(s.TurnService) + L",\"groups\":[" + groups + L"],\"phases\":[" + phases + L"]}";
@@ -375,6 +400,7 @@ private:
         size_t Next = 0;
         bool LastWasHidden = false;
         unsigned CpuNext = 0;
+        KmonDriverPassTiming DriverPass;
         uint64_t Turns = 0, Requests = 0, Exhausted = 0, Overruns = 0, Stopped = 0, Cancelled = 0, InvalidClocks = 0, Reentrant = 0, YieldFaults = 0;
         bool Initialized = false, Running = false, ClockKnown = false;
         uint64_t LastClock = 0;

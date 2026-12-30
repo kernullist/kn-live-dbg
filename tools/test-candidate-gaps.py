@@ -777,6 +777,82 @@ def deadline_controls(run, source, skipped, schedule, histogram):
     print(f"Simulated deadlines passed: four expiry stages, cancellation priority and {edits} disagreements")
 
 
+def driver_controls(check, schedule, histogram, expected, due, dispatch, previous_dispatch):
+    # A single serial peer spans part of a non-final wait. One call
+    # returns false, another completes within the granularity of the clock.
+    assert dispatch - due >= 40
+    start, finish = due - 15, due + 40
+    driver = dict(phase="unbacked_drivers", attempts="1", returned="1", cancelled="0", faults="0", continued="0",
+                  last_attempt_ms=str(start), last_return_ms=str(finish), service=histogram([55]),
+                  failed_service=histogram([]), cancelled_service=histogram([]), continued_service=histogram([]))
+    calls = [dict(call=name, begin_ms=str(due + begin), end_ms=str(due + end),
+                  result="returned_false" if name == "backrefs" else "returned_true")
+             for name, begin, end in (("modules", -13, -13), ("directory", -12, 10),
+                                      ("backrefs", 12, 20), ("type_list", 20, 36))]
+    detail = dict(attempt="1", dispatch_ms=str(start), end_ms=str(finish), outcome="returned",
+                  calls=calls, outside_calls_ms="9")
+    schedule["phases"].append(driver)
+    schedule["last_driver_pass"] = detail
+    costs = dict(attempt=1, outcome="returned", elapsed_ms=55, outside_calls_ms=9, queue_overlap_ms=40,
+                 wait_scan=98, calls=dict(modules=dict(elapsed_ms=0, queue_overlap_ms=0, result="returned_true"),
+                                          directory=dict(elapsed_ms=22, queue_overlap_ms=10, result="returned_true"),
+                                          backrefs=dict(elapsed_ms=8, queue_overlap_ms=8, result="returned_false"),
+                                          type_list=dict(elapsed_ms=16, queue_overlap_ms=16, result="returned_true")))
+    same(check(), dict(expected, last_driver_pass=costs))
+    for n, remaining in ((1, "55"), (2, "33")):
+        detail.update(calls=calls[:n], outside_calls_ms=remaining)
+        reject(check)
+        calls[n - 1]["result"] = "returned_false"
+        assert check()["matched"]
+        calls[n - 1]["result"] = "returned_true"
+    detail.update(calls=calls, outside_calls_ms="9")
+    for target, key, value in (
+        (schedule, "last_driver_pass", None), (detail, "attempt", "01"), (detail, "dispatch_ms", str(start + 1)),
+        (detail, "end_ms", str(finish + 1)), (detail, "outcome", "faulted"), (detail, "calls", calls[::-1]),
+        (detail, "calls", calls + calls[:1]), (detail, "outside_calls_ms", 9), (detail, "outside_calls_ms", "10"),
+        (calls[0], "begin_ms", str(start - 1)), (calls[0], "end_ms", str(start)), (calls[0], "result", "returned_false"),
+        (calls[1], "result", "returned_false"), (calls[1], "result", "fault"), (calls[1], "call", "modules"),
+        (calls[2], "begin_ms", str(due + 9)), (calls[2], "result", "success"), (calls[3], "end_ms", str(finish + 1)),
+        (calls[3], "call", "foreign"), (driver, "attempts", "0"), (driver, "continued", "1"),
+        (driver, "returned", "2"), (driver["service"], "samples", "0"), (driver["service"], "max_ms", "56"),
+        (driver["service"], "p95_upper_ms", "127"), (driver["failed_service"], "max_ms", "1"),
+    ):
+        original = target[key]
+        target[key] = value
+        reject(check)
+        target[key] = original
+    schedule["phases"].append(driver)
+    reject(check)
+    schedule["phases"].pop()
+    driver.update(returned="0", last_return_ms=None, service=histogram([]), faults="1", failed_service=histogram([55]))
+    detail["outcome"] = "faulted"
+    calls[-1]["result"] = "fault"
+    costs["calls"]["type_list"]["result"] = "fault"
+    same(check(), dict(expected, last_driver_pass=dict(costs, outcome="faulted")))
+    calls[0]["result"] = "fault"
+    reject(check)
+    driver.update(faults="0", failed_service=histogram([]), cancelled="1", cancelled_service=histogram([55]))
+    detail.update(outcome="cancelled", calls=[], outside_calls_ms="55")
+    same(check(), dict(expected, last_driver_pass=dict(costs, calls={}, outside_calls_ms=55, outcome="cancelled")))
+    driver["last_attempt_ms"] = detail["dispatch_ms"] = str(due - 55)
+    detail["end_ms"] = str(due)
+    same(check(), dict(expected, last_driver_pass=dict(costs, calls={}, outside_calls_ms=55, outcome="cancelled",
+                                                     wait_scan=None, queue_overlap_ms=0)))
+    driver["last_attempt_ms"] = detail["dispatch_ms"] = str(previous_dispatch - 1)
+    detail["end_ms"] = str(previous_dispatch + 54)
+    reject(check)
+    driver.update(attempts="0", last_attempt_ms=None, cancelled="0", cancelled_service=histogram([]))
+    reject(check)
+    schedule["last_driver_pass"] = None
+    same(check(), dict(expected, last_driver_pass=None))
+    schedule["policy"] = "persistent_group_and_phase_rotation.v1"
+    del schedule["last_was_hidden"]
+    reject(check)
+    schedule.update(policy="persistent_group_and_phase_rotation.v2", last_was_hidden=True)
+    schedule["phases"].pop()
+    del schedule["last_driver_pass"]
+
+
 def schedule_controls(run, case, end, skipped):
     # Independent model with a nonzero queue delay and a variable interval
     # between the last budget sample and the discovery callback's return.
@@ -885,6 +961,7 @@ def schedule_controls(run, case, end, skipped):
     schedule["last_was_hidden"] = True
     same(check(), expected)
     schedule["phases"].pop()
+    driver_controls(check, schedule, histogram, expected, attempts[-2] - wait[-2], attempts[-2], attempts[-3])
     schedule["cpu_next_section"] = "1"
     reject(check)
     cpu_group = dict(group="kernel_pages", cycle_active=True, started_cycles="1", returned_cycles="0",

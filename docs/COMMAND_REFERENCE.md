@@ -10777,6 +10777,25 @@ whether the reported continuation is possible at the final drain.
 Older recordings omit the ordinal. The field cannot reconstruct
 every intermediate section or prove that its source was available.
 
+When the recording includes `last_driver_pass`, the reader also
+checks the last `unbacked_drivers` attempt against its phase totals
+and every reconstructed process dispatch-to-return interval. It
+holds three 64-bit ticks per scan while reading the bounded files.
+Older recordings omit the field. A present null value at a matched
+final drain means there were no driver attempts.
+
+Inspect `scan_schedule.last_driver_pass`. Its `wait_scan` gives
+the one-based process attempt whose queue wait overlapped this pass,
+including attempts that expired before collection. It is null for
+no positive overlap. Compare the pass `queue_overlap_ms` and
+`elapsed_ms` with those under `calls`. The four possible keys
+are `modules`, `directory`, `backrefs` and `type_list` in execution
+order. An absent key means the call was skipped. A boolean return
+describes that function alone. Check the phase outcome and source
+coverage separately. `outside_calls_ms` covers the rest of the
+whole pass. Overlap shows elapsed time in common with a wait and
+does not attribute all the wait to that call.
+
 `scan_schedule.matched` reports timing agreement. `passed` also
 requires the recording and outcomes checks. Missing schedule evidence
 or a mismatch leaves durations null and returns 3. Malformed input

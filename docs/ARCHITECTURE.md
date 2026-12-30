@@ -13170,6 +13170,27 @@ records a fault. Cancellation keeps the interrupted section pending.
 Reset after join discards that position. No single point-in-time
 snapshot or successful observation of every source is implied.
 
+The analysis worker measures four synchronous calls in
+`unbacked_drivers`. It stores only the latest attempt, using fixed
+space for the module refresh, driver directory, device back-references
+and type list. The last call can be omitted when the list is not due
+or the directory is incomplete. The record holds clock ticks and
+return categories. No borrowed object or scan buffer survives a call.
+The same dispatch and terminal ticks feed both the phase histogram
+and `last_driver_pass`. A failed boolean result leaves the existing
+scanner error path in control. An exception closes the current call
+and propagates to the scheduler. A stop retains the measured prefix
+and accounts for the whole attempt as a cancellation.
+
+The field is null before dispatch, during the attempt, after reset
+or if timing or order is invalid. A closed attempt with no scanner
+calls has an empty array. A zero-length interval means both clock
+samples fell on the same tick. The elapsed time outside those calls
+includes setup, result processing and any time spent off CPU. The
+[recording reader](COMMAND_REFERENCE.md#candidate-discovery-timing)
+checks the most recent attempt against the process schedule. No
+per-call history, exclusive CPU time or freshness claim is retained.
+
 `coverage.pipeline.discovery_scheduling_json` carries private
 `kn.discovery_scheduling.v1` diagnostics: phase attempts, returns, faults,
 cancellations, continuations, actual service/gap distributions, partial cycles, due-to-first

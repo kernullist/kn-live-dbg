@@ -3,6 +3,109 @@
 #include <iostream>
 #include <stdexcept>
 
+inline std::wstring DriverPassFixturesJson()
+{
+    using Call = KmonDriverPassTiming::Call;
+    using Dispatch = KmonDiscoveryDispatch;
+    std::wstring rows;
+    for (const std::wstring name : {L"all", L"short", L"no_calls", L"inventory_failed", L"directory_failed",
+        L"partial", L"cancel", L"fault", L"rollback", L"bad_order", L"retry", L"reset"})
+    {
+        KmonDiscoveryScheduling scheduler;
+        std::array<KmonDiscoveryConfig, KmonDiscoveryGroups> config{};
+        config[static_cast<size_t>(KmonDiscoveryGroup::Mapper)] = {true, 0};
+        scheduler.Request(KmonDiscoveryGroup::Mapper, 0);
+        uint64_t now = 100;
+        const auto clock = [&]()
+        {
+            return now;
+        };
+        bool threw = false;
+        unsigned operations = 0;
+        for (unsigned run = 0; run < (name == L"retry" ? 2u : 1u); ++run)
+        {
+            bool stopped = false;
+            const auto execute = [&](KmonDiscoveryStep step)
+            {
+                if (step.Phase != KmonDiscoveryPhase::UnbackedDrivers)
+                {
+                    return Dispatch::Returned;
+                }
+                stopped = true;
+                now += 2;
+                if (name == L"no_calls" || run)
+                {
+                    return Dispatch::Returned;
+                }
+                const auto measure = [&](Call call, uint64_t duration, bool result)
+                {
+                    return scheduler.MeasureDriverCall(call, clock, [&]()
+                    {
+                        ++operations;
+                        now += duration;
+                        if (name == L"rollback")
+                        {
+                            now = 101;
+                        }
+                        if (name == L"fault" && call == Call::Directory)
+                        {
+                            throw std::runtime_error("driver fixture");
+                        }
+                        return result;
+                    });
+                };
+                if (!measure(name == L"bad_order" ? Call::Directory : Call::Modules, 0, name != L"inventory_failed"))
+                {
+                    return Dispatch::Returned;
+                }
+                now += 3;
+                if (!measure(Call::Directory, 320, name != L"directory_failed"))
+                {
+                    return Dispatch::Returned;
+                }
+                if (name == L"cancel" || name == L"retry")
+                {
+                    return Dispatch::Cancelled;
+                }
+                measure(Call::Backrefs, 9, name != L"partial");
+                if (name != L"short")
+                {
+                    measure(Call::TypeList, 5, true);
+                }
+                now += 4;
+                return Dispatch::Returned;
+            };
+            try
+            {
+                scheduler.Run(clock, [&]()
+                {
+                    return config;
+                }, execute, []()
+                {
+                }, [&]()
+                {
+                    return stopped;
+                });
+            }
+            catch (const std::runtime_error&)
+            {
+                threw = true;
+            }
+        }
+        if (name == L"reset")
+        {
+            scheduler.Reset();
+        }
+        if (!rows.empty())
+        {
+            rows += L",";
+        }
+        rows += L"{\"name\":" + mcpjson::Quote(name) + L",\"operations\":" + std::to_wstring(operations) +
+            L",\"threw\":" + (threw ? L"true" : L"false") + L",\"final\":" + scheduler.Json(now) + L"}";
+    }
+    return L"[" + rows + L"]";
+}
+
 inline std::wstring DiscoverySchedulingFixturesJson()
 {
     std::wstring scenarios;
@@ -177,7 +280,8 @@ inline std::wstring DiscoverySchedulingFixturesJson()
         scenarios += L"{\"name\":" + mcpjson::Quote(name) + L",\"snapshot_ms\":" + std::to_wstring(now) +
             L",\"turns\":[" + turns + L"],\"final\":" + scheduler.Json(now) + L"}";
     }
-    return L"{\"schema\":\"kn.discovery_scheduler_fixtures.v1\",\"synthetic_clock\":true,\"scenarios\":[" + scenarios + L"]}";
+    return L"{\"schema\":\"kn.discovery_scheduler_fixtures.v1\",\"synthetic_clock\":true,\"scenarios\":[" + scenarios +
+        L"],\"driver_passes\":" + DriverPassFixturesJson() + L"}";
 }
 
 inline bool KmonDiscoverySchedulingSelfTest()

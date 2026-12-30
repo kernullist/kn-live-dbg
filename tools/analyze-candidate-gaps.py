@@ -1,6 +1,7 @@
 """Check candidate scheduling intervals in one closed, private KMON recording."""
 
 import argparse
+from array import array
 from contextlib import ExitStack
 import hashlib
 import json
@@ -695,6 +696,94 @@ def cpu_cursor_matches(scheduler):
     return phase["cancelled"] != "0" or (cursor != "0" and phase["continued"] != "0")
 
 
+def driver_pass_cost(scheduler, windows, cutoff):
+    """Reconcile the last driver callback with its phase and every measured scan."""
+    phases = [p for p in scheduler["phases"] if p["phase"] == "unbacked_drivers"]
+    require(len(phases) == 1)
+    phase = phases[0]
+    detail = scheduler["last_driver_pass"]
+    empty = Latency().report()
+    require(decimal_count(phase["attempts"]) and phase["continued"] == "0" and phase["continued_service"] == empty)
+    outcomes = {"returned": ("returned", "service"), "cancelled": ("cancelled", "cancelled_service"),
+                "faulted": ("faults", "failed_service")}
+    attempts = 0
+    for key, timing in outcomes.values():
+        distribution = phase[timing]
+        require(decimal_count(phase[key]) and distribution["samples"] == phase[key]
+                and set(distribution) == set(empty) and all(map(decimal_count, distribution.values())))
+        maximum = int(distribution["max_ms"])
+        upper = int(distribution["p95_upper_ms"])
+        require(upper == (1 << upper.bit_length()) - 1 and upper.bit_length() <= maximum.bit_length())
+        if phase[key] == "0":
+            require(distribution == empty)
+        elif int(phase[key]) < 20:
+            require(upper.bit_length() == maximum.bit_length())
+        attempts += int(phase[key])
+    require(str(attempts) == phase["attempts"])
+    if not attempts:
+        require(detail is None and phase["last_attempt_ms"] is None and phase["last_return_ms"] is None)
+        return None
+    require(type(detail) is dict and set(detail) ==
+            {"attempt", "dispatch_ms", "end_ms", "outcome", "calls", "outside_calls_ms"})
+    require(detail["attempt"] == phase["attempts"] and detail["outcome"] in outcomes
+            and all(decimal_count(detail[k]) for k in ("dispatch_ms", "end_ms", "outside_calls_ms")))
+    key, timing = outcomes[detail["outcome"]]
+    first, end = int(detail["dispatch_ms"]), int(detail["end_ms"])
+    require(phase["last_attempt_ms"] == str(first) and first <= end <= cutoff
+            and (not scheduler["last_was_hidden"] or end <= windows[-2]))
+    for peer in scheduler["phases"]:
+        if peer["attempts"] != "0":
+            require(not first < int(peer["last_attempt_ms"]) < end)
+    # Serial callbacks cannot straddle a scan, even a zero-duration one.
+    wait_scan, due, dispatch = None, 0, 0
+    for index in range(0, len(windows), 3):
+        ready, start, returned = windows[index:index + 3]
+        require(end <= start or first >= returned)
+        if max(first, ready) < min(end, start):
+            require(wait_scan is None)
+            wait_scan, due, dispatch = 1 + index // 3, ready, start
+    if key == "returned":
+        require(phase["last_return_ms"] == str(end))
+    elif phase["returned"] == "0":
+        require(phase["last_return_ms"] is None)
+    else:
+        require(decimal_count(phase["last_return_ms"]) and int(phase["last_return_ms"]) <= first)
+    require(int(phase[key]) > 0 and end - first <= int(phase[timing]["max_ms"]))
+    if phase[key] == "1":
+        sample = Latency()
+        sample.add(end - first)
+        require(phase[timing] == sample.report())
+
+    def overlap(begin, finish):
+        return max(0, min(finish, dispatch) - max(begin, due))
+
+    names = ("modules", "directory", "backrefs", "type_list")
+    calls = detail["calls"]
+    require(type(calls) is list and len(calls) <= len(names))
+    previous, outside = first, end - first
+    costs = {}
+    for i, call in enumerate(calls):
+        require(type(call) is dict and set(call) == {"call", "begin_ms", "end_ms", "result"}
+                and call["call"] == names[i] and decimal_count(call["begin_ms"]) and decimal_count(call["end_ms"])
+                and call["result"] in ("returned_true", "returned_false", "fault"))
+        begin, finish = int(call["begin_ms"]), int(call["end_ms"])
+        require(previous <= begin <= finish <= end)
+        if call["result"] == "fault":
+            require(key == "faults" and i + 1 == len(calls))
+        if i < 2 and call["result"] == "returned_false":
+            require(i + 1 == len(calls))
+        previous = finish
+        outside -= finish - begin
+        costs[names[i]] = dict(elapsed_ms=finish - begin, queue_overlap_ms=overlap(begin, finish), result=call["result"])
+    # A successful refresh must enter the directory. A successful
+    # directory must enter the back-reference pass, even if truncated.
+    if key == "returned" and 0 < len(calls) < 3:
+        require(calls[-1]["result"] == "returned_false")
+    require(int(detail["outside_calls_ms"]) == outside)
+    return dict(attempt=attempts, outcome=detail["outcome"], elapsed_ms=end - first,
+                outside_calls_ms=outside, wait_scan=wait_scan, queue_overlap_ms=overlap(first, end), calls=costs)
+
+
 class ScanSchedule:
     """Compare serial scan budgets with the final one-phase discovery group."""
 
@@ -705,6 +794,8 @@ class ScanSchedule:
         self.service = Latency()
         self.cycle = Latency()
         self.gap = Latency()
+        # Only three ticks per completed scan. The driver record comes at drain.
+        self.windows = array("Q")
         self.last = self.final = None
         self.broken = False
         self.overruns = self.after_end = self.between = 0
@@ -718,6 +809,7 @@ class ScanSchedule:
             return
         self.service.add(returned - dispatch)
         self.cycle.add(returned - due)
+        self.windows.extend((due, dispatch, returned))
         self.overruns += int(returned - dispatch > 250)
         self.after_end = max(self.after_end, returned - end)
 
@@ -772,6 +864,7 @@ class ScanSchedule:
                 and (current or scheduler["policy"] == "persistent_group_and_phase_rotation.v1")
                 and (type(scheduler.get("last_was_hidden")) is bool if current else "last_was_hidden" not in scheduler)
                 and (current or "cpu_next_section" not in scheduler)
+                and (current or "last_driver_pass" not in scheduler)
                 and scheduler["clock_domain"] == "GetTickCount64_ms"
                 and scheduler["debt_scope"] == "scheduled_discovery_cycle_due"
                 and scheduler["turn_budget_ms"] == "250" and scheduler["shutdown_drain_included"] is False
@@ -850,6 +943,8 @@ class ScanSchedule:
                 or any(group[k] != empty for k in ("failed_cycle_service", "due_to_faulted_cycle"))
                 or any(phase[k] != empty for k in ("failed_service", "cancelled_service", "continued_service"))):
             return result
+        if "last_driver_pass" in scheduler:
+            result["last_driver_pass"] = driver_pass_cost(scheduler, self.windows, cutoff)
         result.update(matched=True, passed=recording["passed"], deadlines=self.deadlines.copy(),
                       max_queue_ms=self.wait.maximum,
                       max_dispatch_gap_ms=self.gap.maximum, max_between_scans_ms=self.between,

@@ -56,11 +56,50 @@ def contract(o, report):
             "complete production phase inventory")
 
 
+def driver_timing(o, rows):
+    calls = [("modules", 102, 102), ("directory", 105, 425), ("backrefs", 425, 434), ("type_list", 434, 439)]
+    lengths = dict(all=4, short=3, no_calls=0, inventory_failed=1, directory_failed=2, partial=4, cancel=2,
+                   fault=2, rollback=4, bad_order=4, retry=2, reset=4)
+    o.check(len(rows) == len(lengths) and {r["name"] for r in rows} == lengths.keys(), "complete driver corpus")
+    for row in rows:
+        name, final = row["name"], row["final"]
+        contract(o, final)
+        phase = final["phases"][4]
+        o.check(row["operations"] == lengths[name] and row["threw"] == (name == "fault"),
+                "preserve operation count and exception")
+        record = final["last_driver_pass"]
+        if name in ("reset", "bad_order", "rollback"):
+            o.check(record is None and phase["attempts"] == ("0" if name == "reset" else "1"),
+                    "never publish stale or impossible measurements")
+            continue
+        attempts = 2 if name == "retry" else 1
+        outcome = dict(fault="faulted", cancel="cancelled").get(name, "returned")
+        begin = 425 if name == "retry" else 100
+        end = dict(short=438, no_calls=102, inventory_failed=102, directory_failed=425, fault=425,
+                   cancel=425, retry=427).get(name, 443)
+        failure = dict(inventory_failed="modules", directory_failed="directory", partial="backrefs",
+                       fault="directory").get(name)
+        measured = []
+        outside = end - begin
+        for call, start, finish in calls[:0 if name == "retry" else lengths[name]]:
+            result = "returned_true" if failure != call else "fault" if name == "fault" else "returned_false"
+            measured.append(dict(call=call, begin_ms=str(start), end_ms=str(finish), result=result))
+            outside -= finish - start
+        o.check(record == dict(attempt=str(attempts), outcome=outcome, dispatch_ms=str(begin), end_ms=str(end),
+                               calls=measured, outside_calls_ms=str(outside)), "exact closed driver intervals")
+        o.check(phase["attempts"] == str(attempts) and phase["last_attempt_ms"] == str(begin) and
+                phase["last_return_ms"] == (str(end) if outcome == "returned" else None), "driver attempts and clocks")
+        o.histogram(phase["service"], [end - begin] if outcome == "returned" else [])
+        o.histogram(phase["failed_service"], [325] if name == "fault" else [])
+        o.histogram(phase["cancelled_service"], [325] if name in ("cancel", "retry") else [])
+
+
 def deterministic(o, data):
     names = {"fixed", "flood", "churn", "blocked", "slow", "head_fault", "midcycle_request", "yield_fault", "stop",
              "reentrant", "backward_between", "backward_inside", "last_phase_overrun", "depletion", "cancel", "continued", "continued_slow"}
     current = data["scenarios"][0]["final"]["policy"] == PERIODIC
     if current:
+        driver_timing(o, data["driver_passes"])
         names.update(("periodic", "periodic_spike", "periodic_cancel", "periodic_alone", "periodic_busy", "driver_cancel",
                       "periodic_cpu", "periodic_cpu_stall", "periodic_cpu_yield"))
     o.check(data["schema"] == "kn.discovery_scheduler_fixtures.v1" and data["synthetic_clock"] is True and
@@ -340,6 +379,8 @@ def integration(o, data):
             "native_scans_executed" not in data, "worker binding-gate scope is separate from the native fixtures")
     for key in ("pending", "stopped", "pipeline"):
         contract(o, data[key])
+        if data[key]["policy"] == PERIODIC:
+            o.check(data[key]["last_driver_pass"] is None, "no phantom driver service")
         o.check(all(p["attempts"] == "0" for p in data[key]["phases"]), "actual absent-binding gate prevents every native discovery dispatch")
     stopped = data["stopped"]
     o.check(int(stopped["turns"]) >= 2 and stopped["active_phase"] is None, "observed worker completed and joined")

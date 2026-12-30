@@ -13963,7 +13963,15 @@ KmonDiscoveryDispatch KernelMonitor::ScanUnbackedDriverObjects()
     {
         return KmonDiscoveryDispatch::Cancelled;
     }
-    const bool inventoryReady = EnsureLoadedKernelModules(symbols, true);
+    using DriverCall = KmonDriverPassTiming::Call;
+    const auto tick = []()
+    {
+        return GetTickCount64();
+    };
+    const bool inventoryReady = DiscoveryScheduling.MeasureDriverCall(DriverCall::Modules, tick, [&]()
+    {
+        return EnsureLoadedKernelModules(symbols, true);
+    });
     if (StopRequested.load())
     {
         return KmonDiscoveryDispatch::Cancelled;
@@ -13988,7 +13996,10 @@ KmonDiscoveryDispatch KernelMonitor::ScanUnbackedDriverObjects()
     {
         return KmonDiscoveryDispatch::Cancelled;
     }
-    const bool driversReady = scanner.ScanDrivers(options, &result, &error);
+    const bool driversReady = DiscoveryScheduling.MeasureDriverCall(DriverCall::Directory, tick, [&]()
+    {
+        return scanner.ScanDrivers(options, &result, &error);
+    });
     if (StopRequested.load())
     {
         return KmonDiscoveryDispatch::Cancelled;
@@ -14290,7 +14301,10 @@ KmonDiscoveryDispatch KernelMonitor::ScanUnbackedDriverObjects()
         {
             return KmonDiscoveryDispatch::Cancelled;
         }
-        const bool backrefsReady = scanner.ScanDeviceDriverBackrefs(knownDriverObjects, &backrefs, &backrefError);
+        const bool backrefsReady = DiscoveryScheduling.MeasureDriverCall(DriverCall::Backrefs, tick, [&]()
+        {
+            return scanner.ScanDeviceDriverBackrefs(knownDriverObjects, &backrefs, &backrefError);
+        });
         if (StopRequested.load())
         {
             return KmonDiscoveryDispatch::Cancelled;
@@ -14410,9 +14424,12 @@ KmonDiscoveryDispatch KernelMonitor::ScanUnbackedDriverObjects()
             {
                 DriverTypeListResult typeList = {};
                 std::wstring typeListError;
-                const bool typeListReady = scanner.ScanTypeListDriverObjects(
-                    knownDriverObjects, backrefs.DeviceDriverObjects, &typeList, &typeListError,
-                    DriverTypeListReportAfter);
+                const bool typeListReady = DiscoveryScheduling.MeasureDriverCall(DriverCall::TypeList, tick, [&]()
+                {
+                    return scanner.ScanTypeListDriverObjects(
+                        knownDriverObjects, backrefs.DeviceDriverObjects, &typeList, &typeListError,
+                        DriverTypeListReportAfter);
+                });
                 if (StopRequested.load())
                 {
                     return KmonDiscoveryDispatch::Cancelled;
