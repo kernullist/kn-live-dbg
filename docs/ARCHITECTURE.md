@@ -4431,6 +4431,26 @@ lowers the byte threshold after the first event on a private, inactive
 test monitor. It exercises the production rotation and shutdown paths
 with the usual five slots. The operational threshold is unchanged.
 
+### Checking the default log rotation threshold
+
+The [default rotation check](COMMAND_REFERENCE.md#default-recording-rotation)
+assumes that the first file started empty and that each new file
+received whole rows. The writer tests the encoded size before the
+write. Equality rotates. All accepted files must be strictly smaller
+than the threshold. With positive row sizes, a final size below the
+limit also bounds every earlier prefix of that file. The missing
+quantity at each boundary is the size of the next encoded row.
+The reader measures it before decoding, in the same pass as the
+individual and combined hashes. It retains one summary per boundary.
+
+An arbitrary partition can preserve the combined hash and every
+event while contradicting this size test. Even a matching partition
+cannot prove the configuration or establish who created the files.
+A lost prefix can leave plausible byte boundaries and still fail
+the independent sequence check. The [device trial](VALIDATION.md#default-log-rotation-on-2026-12-30)
+used separate writer counters, saved file hashes and a complete
+ring export to check a single rotation under controlled load.
+
 ### Matching candidate scans to the discovery schedule
 
 The [process scan budget](../user/ProcessScanBudget.h) records a due

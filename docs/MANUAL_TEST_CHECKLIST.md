@@ -370,6 +370,14 @@ file digest and source evidence for that case.
   changing one digest or splitting a row must fail without a report.
   Record the rotation threshold, source completeness and actual
   revisit counts independently.
+- In a fresh private store, check [default rotation](COMMAND_REFERENCE.md#default-recording-rotation)
+  under concurrent publication. Keep the 100 MiB setting and all five
+  slots. Count any synthetic rows separately. Verify the ring export,
+  digests, byte totals, sequence, final drain, write errors, drops and
+  rotation count. Repartition the same bytes a row early and recompute
+  both file hashes. Require a failed boundary check. Test equality and
+  a one-byte shortfall. Keep log ordering delays separate from evidence
+  publication queue waits.
 - Check the [discovery period](COMMAND_REFERENCE.md#candidate-discovery-timing)
   against the effective setting. Save the actual dispatch ticks and
   bound each reconstructed return between the end of the callback

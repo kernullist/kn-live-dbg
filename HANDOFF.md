@@ -1,5 +1,20 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P09/P16 · 기본 100 MiB 동시 기록과 교체
+
+`1dd57fbd`에서 이어갔다. [판독 기준](docs/ARCHITECTURE.md#checking-the-default-log-rotation-threshold), [실행 방법](docs/COMMAND_REFERENCE.md#default-recording-rotation), [검증 결과](docs/VALIDATION.md#default-log-rotation-on-2026-12-30)를 참조한다.
+
+- **구현**은 `--require-default-rotation`을 추가했다. 각 파일의 크기와 다음 파일의 첫 UTF-8 행 바이트, 순번과 별도 보관한 해시를 확인한다. 마지막 파일도 한도 미만이어야 한다. 제품 기록기와 드라이버는 변경하지 않았다.
+- **모의·미연결 시험**은 30개 분할과 경계 앞뒤 1바이트, 정확한 한도, 멀티바이트 및 줄바꿈, 누락 후 해시 재계산, 마지막 파일 한도 도달을 포함했다. 후보 1,253배치, 제품 미연결 자체 시험, 기록 재생 27,180개와 공개 파일 검사 186개를 통과했다.
+- **실장치와 합성 부하**에서 첫 시도는 CLR 추적 사전 확인 실패로 서비스 생성 전에 끝났다. 원인은 미확정이다. 같은 실행 파일의 후속 두 시험에서 수집 1,638행과 합성 640행을 구분했다. 각각 한 번 교체했고 EFS 두 파일씩과 메모리 사본 총 2,278행이 일치했다. 잘못된 경계와 누락·해시 오류를 구별했다. 시험 후 드라이버·등록·작업자·CLR 추적은 남지 않았다.
+- **미검증**으로 두 시험 모두 기록과 수집 주기는 종료값 0이지만 최초 후보 18개 모두 미관측, 재방문 0회로 엄격 판독은 종료값 3이다. 인코딩 이후 앞선 쓰기와 겹친 130건과 68건은 로그 순서에 한정한다. 증거 게시 작업은 0건이다. 자연 부하와 기본 크기 다섯 슬롯 재사용도 남아 있다.
+
+### 재개 순서
+
+1. [기존 큐 재생](docs/VALIDATION.md#queue-depth-and-writer-waits-on-2026-12-21)과 등록 조건을 확인한다. 증거 게시 작업자 대기가 실제로 가능한 부하에서 양수 표본과 개별·누적 한도, 첫 인출 전후 시간을 검증한다. 모의 입력, 개발 실행, 사전 등록 평가를 구분한다.
+2. 경쟁 부하에서 최초 확인과 재방문, CID, 드라이버 목록·첫 콜백 구간과 수집 준비 시간, 백그라운드 이미지 범위를 검증한다. 실제 연결 교체와 ASan 초기화 문제는 미해결이다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07, 운영·권한·보존과 독립 평가를 진행한다. Gate 0은 진행 중이다.
+
 ## 2026-12-30 · Gate 0 P01/P09/P16 · 콜백 구간 사이의 후보 수집
 
 `a9caeae3`에서 이어갔다. [배정 규칙](docs/ARCHITECTURE.md#callback-discovery-across-turns), [독립 판독 절차](docs/COMMAND_REFERENCE.md#candidate-discovery-timing), [계측과 검증 결과](docs/VALIDATION.md#callback-discovery-continuations-on-2026-12-30)를 함께 확인한다.

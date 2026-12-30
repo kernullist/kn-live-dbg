@@ -39602,3 +39602,81 @@ EFS rows (10,481,230 bytes) matched the independent export.
 All 39 rehashed edits were rejected again. The test driver,
 registration, worker and CLR trace were absent after shutdown.
 Single-session results do not establish a wait bound.
+
+## Default log rotation on 2026-12-30
+
+Two live recordings crossed the [100 MiB boundary](ARCHITECTURE.md#checking-the-default-log-rotation-threshold)
+with five slots and a fresh private store each time. All 2,278
+rows matched their ring exports. The 640 tagged load rows are
+synthetic. Both sessions still lacked a successful initial revisit.
+
+### Controlled checks without a driver
+
+[Reader tests](../tools/test-candidate-gaps.py) checked 30 partitions
+of the same six rows. The separate [default-size option](COMMAND_REFERENCE.md#default-recording-rotation)
+rejected the five small files. Four widths covered equality and
+one byte on either side. A 100 MiB streamed control placed the first
+byte of a UTF-8 row in the second file. Counting the multibyte value
+and LF made the size sum exact. Removing a whole event and rehashing
+left a plausible boundary but failed continuity. A separate final
+file of exactly 100 MiB failed even with a valid preceding boundary.
+The suite also passed 1,253 simulated batches in 27 sessions and
+99 simulated timed scans.
+
+The x64 Release controller (`33F96034B2188B16`) passed its
+unconnected suite, including 581 console, 114 timeline, 3,116 command
+and 24 discovery integration checks. The test-only helper rejected
+a call on an inactive monitor without publishing an event. Recording
+replay passed 27,180 checks, with eight image controls and 31
+discovery checks. The public-content suite passed 186 tests.
+
+### Live background collection with two synthetic producers
+
+The same Windows x64 test-signing host ran the existing WDM driver
+with a single read-only owner and an inactive watch. The first launch
+stopped at the trace precheck before service creation. The cause
+was not established. Two subsequent launches of the same runner
+(`D91EA787B915036E`) passed the checks before and after service use.
+Neither created a persistent driver registration or left a worker
+or matching CLR trace.
+
+Each run used an empty EFS directory with the private store ACL.
+After two process scans, two test threads each submitted 160
+[fixture rows](../user/KmonCandidateTestSupport.h) with 352 KiB of
+repeated ASCII payload per row and 65 ms between calls. The test
+used the ordinary event writer and did not change the threshold.
+Each run interleaved 295 other rows between the first and last
+fixture rows. Sequence 744 began slot one in both runs with a
+361,552-byte row. The first slot held 743 rows each time.
+
+| Run | Active / stop (ms) | Collector rows | Fixture rows | Slot 0 bytes | Space left | Slot 1 bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 50,406 / 1,063 | 786 | 320 | 104,843,273 | 14,327 | 13,577,630 |
+| 2 | 50,562 / 1,157 | 852 | 320 | 104,843,786 | 13,814 | 13,693,336 |
+
+Each writer reported one rotation, zero dropped rows and no logging
+failure. We verified both file digests, the EFS attributes, all
+producer and row ordinals, payloads and the separately exported
+snapshot in sequence order. Moving one row earlier and rehashing
+both files preserved the combined digest and recording continuity.
+It failed the size check. Moving one row later made slot zero too
+large. Removing the first fixture row broke continuity. A wrong
+second digest returned 1 without a report. Omitting the new flag
+retained the earlier output and exit code for both original pairs.
+
+On 130 and 68 fixture calls the preceding fixture had yet to finish
+its write when the later row finished encoding. The largest such
+overlaps were 6,244 and 6,983 microseconds. Each later row acquired
+its log turn at or after the earlier write endpoint. The maximum
+time from encoding to turn acquisition was 8,577 and 9,856
+microseconds. Those intervals include scheduling and locking. They
+do not measure time asleep or a wait on the publication queue.
+Neither run published evidence jobs.
+
+The file, outcome and 5,000 ms period checks returned 0 in both
+sessions. Each recorded four complete batches, 72 exit and
+zero-thread pairs, no supplemental refusals and no first success
+among 18 initial candidates. Maximum queue times were 3,656 and
+3,625 ms. Adding the initial revisit and 60 s gap requirements
+returned 3 in both. Natural full-size turnover, five-slot reuse at
+the default threshold and production latency bounds remain open.

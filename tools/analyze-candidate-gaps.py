@@ -1184,7 +1184,15 @@ def read_session(stream, size, limit=None, require_initial_revisit=False, requir
                       require_outcomes)
 
 
-def recording_rows(parts, digest, rotations):
+def rotation_boundary(previous, trigger, sequence):
+    require(count(previous) and 0 < previous <= ROTATION_BYTES and count(trigger)
+            and 0 < trigger <= 8 << 20 and count(sequence) and sequence > 0)
+    remaining = ROTATION_BYTES - previous
+    return dict(previous_bytes=previous, remaining_bytes=remaining, first_row_bytes=trigger,
+                first_seq=sequence, matched=0 < remaining <= trigger)
+
+
+def recording_rows(parts, digest, rotations, boundaries=None):
     # A rotation occurs between records. Never join two partial lines or
     # accept another BOM after the start of a recording.
     line = 0
@@ -1203,6 +1211,8 @@ def recording_rows(parts, digest, rotations):
             last = row["seq"]
             if rows == 0:
                 first = last
+                if boundaries is not None and rotations:
+                    boundaries.append(rotation_boundary(rotations[-1]["bytes"], len(raw), first))
             line += 1
             rows += 1
             yield line, row
@@ -1213,8 +1223,10 @@ def recording_rows(parts, digest, rotations):
             rotations.append(dict(rotation_sha256=expected, bytes=size, rows=rows, first_seq=first, last_seq=last))
 
 
-def read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period=None):
+def read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period=None,
+               require_default_rotation=False):
     require(1 <= len(parts) <= ROTATION_COUNT)
+    require(not require_default_rotation or len(parts) > 1)
     maximum = ROTATION_BYTES if len(parts) > 1 else 256 << 20
     for _, size, expected in parts:
         require(count(size) and 0 < size <= maximum)
@@ -1228,7 +1240,8 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
     batches = BatchCheck(require_outcomes) if require_batches or require_outcomes else None
     digest = hashlib.sha256()
     rotations = []
-    for line, row in recording_rows(parts, digest, rotations):
+    boundaries = [] if require_default_rotation else None
+    for line, row in recording_rows(parts, digest, rotations, boundaries):
         if recording:
             require(receipt is None)
             recording.add(row)
@@ -1259,13 +1272,19 @@ def read_parts(parts, limit, require_initial_revisit, require_batches, require_o
         receipt["recording"] = recording.finish(receipt["batches"])
         if rotations:
             receipt["recording"]["rotations"] = rotations
+        if boundaries is not None:
+            require(len(boundaries) == len(parts) - 1)
+            matched = all(row["matched"] for row in boundaries) and parts[-1][1] < ROTATION_BYTES
+            receipt["default_rotation"] = dict(limit_bytes=ROTATION_BYTES, boundaries=boundaries,
+                                               last_bytes=parts[-1][1], matched=matched,
+                                               passed=matched and receipt["recording"]["matched"])
         if recording.schedule:
             receipt["scan_schedule"] = recording.schedule.finish(receipt)
     return receipt
 
 
 def live_log(path, limit=None, require_initial_revisit=False, require_batches=False, require_outcomes=False,
-             recording_sha256=None, *, next_logs=(), period=None):
+             recording_sha256=None, *, next_logs=(), period=None, require_default_rotation=False):
     def version(stat):
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
@@ -1282,7 +1301,8 @@ def live_log(path, limit=None, require_initial_revisit=False, require_batches=Fa
             identities.add(before[:2])
             sources.append((file, stream, before))
             parts.append((stream, before[2], expected))
-        receipt = read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period)
+        receipt = read_parts(parts, limit, require_initial_revisit, require_batches, require_outcomes, period,
+                             require_default_rotation)
         for file, stream, before in sources:
             require(before == version(os.fstat(stream.fileno())) == version(file.stat()))
         return receipt
@@ -1306,6 +1326,8 @@ def main():
                         help="also require outcomes and one ordered native recording with the saved file SHA-256")
     parser.add_argument("--next-log", action="append", nargs=2, metavar=("PATH", "SHA256"), default=[],
                         help="next closed rotation and its saved SHA-256, in event order after --live-log")
+    parser.add_argument("--require-default-rotation", action="store_true",
+                        help="check every supplied boundary against the 100 MiB KMON rotation threshold")
     parser.add_argument("--require-scan-period-ms", type=int, metavar="N",
                         help="match at least two recorded scans to discovery statistics with fixed post-return delay N")
     args = parser.parse_args()
@@ -1316,15 +1338,19 @@ def main():
         parser.error("--require-recording requires a 64-digit hexadecimal file SHA-256")
     if args.next_log and (not args.require_recording or len(args.next_log) >= ROTATION_COUNT):
         parser.error("--next-log requires --require-recording and at most five files in total")
+    if args.require_default_rotation and not args.next_log:
+        parser.error("--require-default-rotation requires --require-recording and --next-log")
     if any(not hex_field(value.lower(), 64) for _, value in args.next_log):
         parser.error("--next-log requires a path and a 64-digit hexadecimal file SHA-256")
     if args.max_candidate_gap_ms is not None and not count(args.max_candidate_gap_ms):
         parser.error("limit must be an unsigned 64-bit integer")
     result = live_log(args.live_log, args.max_candidate_gap_ms, args.require_initial_revisit,
                       args.require_batches, args.require_outcomes, args.require_recording,
-                      next_logs=[(Path(name), value.lower()) for name, value in args.next_log], period=period)
+                      next_logs=[(Path(name), value.lower()) for name, value in args.next_log], period=period,
+                      require_default_rotation=args.require_default_rotation)
     print(json.dumps(result, separators=(",", ":")))
     missed = (("budget" in result and not result["budget"]["passed"]) or
+              (args.require_default_rotation and not result["default_rotation"]["passed"]) or
               (period is not None and not result["scan_schedule"]["passed"]) or
               (args.require_initial_revisit and not result["initial_revisit"]["passed"]) or
               (args.require_batches and not result["batches"]["passed"]) or

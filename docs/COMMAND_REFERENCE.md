@@ -10733,6 +10733,34 @@ or reversed sequence, or a row after the end returns 1 without a
 report. An invalid digest argument returns 2. Without this option the
 existing modes keep their prior file requirements.
 
+<a id="default-recording-rotation"></a>
+
+**Check the 100 MiB boundary**
+
+For a fresh private recording that crossed at least one default
+rotation, supply every retained file from the start in event order.
+
+```powershell
+python tools/analyze-candidate-gaps.py --live-log $first --require-recording $firstHash `
+    --next-log $second $secondHash --require-default-rotation
+```
+
+The extra check requires two to five files with saved digests.
+`default_rotation.boundaries` pairs each closed file's byte count
+and remaining space with the next file's first sequence and raw row
+size, including LF. `matched` requires each file to stay below
+104,857,600 bytes and the first row of every later file to fill or
+exceed the previous file's remaining space. `passed` also requires
+`recording.matched`. A boundary mismatch returns 3. Oversize files
+and digest errors still fail without a report. An omitted second
+file is an argument error.
+
+These checks establish consistency with the threshold. Keep
+independent evidence of the actual writer, starting state and
+settings. Test rows contribute to byte and sequence counts. Report
+their count separately. A failed discovery or revisit requirement
+can still return 3 after the rotation check passes.
+
 <a id="candidate-discovery-timing"></a>
 
 **Check the recorded discovery schedule**

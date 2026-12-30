@@ -4076,6 +4076,10 @@ bool KmonRecordEventSelfTest(std::wstring* diagnostics)
             auto& run = *owner;
             const auto path = KmonCandidateLogTest::Open(run, (root / L"ordered").wstring(), false);
             require(!path.empty(), "ordered-open");
+            uint64_t sampleBegin = 0;
+            KmonRecordCost sampleCost;
+            require(!KmonCandidateLogTest::WriteRotationSample(run, 0, 0, sampleBegin, sampleCost) &&
+                !sampleBegin && !sampleCost.Sequence && !run.EventsKept.load(), "rotation-requires-active");
             run.NextSequence = UINT64_MAX;
             run.NextLogTurn = run.ServingLogTurn = UINT64_MAX - 1;
             const auto publish = [&](uint64_t sequence, size_t size)

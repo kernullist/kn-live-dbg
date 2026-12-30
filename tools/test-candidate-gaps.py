@@ -548,6 +548,87 @@ def rotation_controls(run, raw):
 
     files = [*lines[:4], b"".join(lines[4:])]
     same(replay(files), read(parts(files)))
+    strict = replay(files, 3, default_rotation=True)
+    report = strict.pop("default_rotation")
+    same(strict, read(parts(files)))
+    limit = 100 * 1024 * 1024
+    assert report == dict(limit_bytes=limit, last_bytes=len(files[-1]), matched=False, passed=False, boundaries=[
+        dict(previous_bytes=len(files[i]), remaining_bytes=limit - len(files[i]),
+             first_row_bytes=len(lines[i + 1]), first_seq=i + 2, matched=False) for i in range(4)])
+    run(raw, 2, recording=digest(raw), default_rotation=True)
+    reject(lambda: API["read_parts"](parts([raw]), None, False, False, False, require_default_rotation=True))
+    # Exercise the byte comparison with the real limit, without allocating
+    # hundreds of MiB for each of the exact, short and over-limit cases.
+    boundary = API["rotation_boundary"]
+    for width in (2, 17, 1024, 8 << 20):
+        for delta in (-1, 0, 1):
+            used = limit - width + delta
+            same(boundary(used, width, 8), dict(previous_bytes=used, remaining_bytes=limit - used,
+                 first_row_bytes=width, first_seq=8, matched=delta >= 0))
+    assert not boundary(limit, 2, 3)["matched"]
+    for values in ((0, 1, 2), (limit + 1, 1, 2), (limit, 0, 2), (limit, (8 << 20) + 1, 2),
+                   (limit, 1, 0), (limit, True, 1)):
+        reject(lambda: boundary(*values))
+
+    # Build an exact threshold with a bounded in-memory stream. The next
+    # row has a multibyte character and a newline. Count both as stored.
+    class Rows:
+        def __init__(self, rows):
+            self.rows = iter(rows)
+
+        def readline(self, maximum):
+            row = next(self.rows, b"")
+            assert len(row) <= maximum
+            return row
+
+    def padded(prefix_bytes, start=1):
+        # Include a dozen full-size lines and a final partial one.
+        for i in range(13):
+            length = (8 << 20) if i < 12 else prefix_bytes - (96 << 20)
+            header = json.dumps(dict(seq=start + i, kind="fixture")).encode()
+            yield header.ljust(length - 1) + b"\n"
+
+    marker = '{"seq":14,"kind":"fixture","value":"\u00e9"}'.encode() + b"\n"
+    changed = [json.dumps(dict(json.loads(row), seq=i + 15)).encode() + b"\n"
+               for i, row in enumerate(lines)]
+    next_part = marker + b"".join(changed)
+    exact = limit - len(marker)
+
+    def stream_part(rows):
+        sha = hashlib.sha256()
+        size = 0
+        for row in rows():
+            size += len(row)
+            sha.update(row)
+        return Rows(rows()), size, sha.hexdigest()
+
+    def strict_read(first, last):
+        return API["read_parts"]([first, last], None, False, False, False, require_default_rotation=True)
+
+    positive = strict_read(stream_part(lambda: padded(exact)), parts([next_part])[0])
+    assert positive["recording"]["passed"]
+    same(positive["default_rotation"], dict(limit_bytes=limit, last_bytes=len(next_part),
+         matched=True, passed=True, boundaries=[dict(previous_bytes=exact, remaining_bytes=len(marker),
+         first_row_bytes=len(marker), first_seq=14, matched=True)]))
+    # A plausible boundary cannot repair a missing event. Keep the byte
+    # match separate from continuity even if every digest was recomputed.
+    missing = b"".join(changed)
+    lost = strict_read(stream_part(lambda: padded(limit - 1)), parts([missing])[0])
+    assert lost["recording"]["missing_sequences"] == 1
+    assert lost["default_rotation"]["matched"] and not lost["default_rotation"]["passed"]
+
+    def full_last():
+        yield marker
+        tail = [json.dumps(dict(json.loads(row), seq=i + 28)).encode() + b"\n"
+                for i, row in enumerate(lines)]
+        yield from padded(limit - len(marker) - sum(map(len, tail)), 15)
+        yield from tail
+
+    full_last_report = strict_read(stream_part(lambda: padded(exact)), stream_part(full_last))
+    result = full_last_report["default_rotation"]
+    assert full_last_report["recording"]["passed"] and result["boundaries"][0]["matched"]
+    assert result["last_bytes"] == limit and not result["matched"] and not result["passed"]
+    print("Default rotation passed with exact UTF-8 bytes, lost event and final file at the limit")
     assert replay(files, require_revisit=True, limit=1)["initial_revisit"]["passed"]
     assert replay([b"\xef\xbb\xbf" + files[0], *files[1:]])["recording"]["matched"]
     for lost in range(4):
@@ -1327,7 +1408,7 @@ def cli(steady, churn, failed, controls, distribution):
         path = Path(directory) / "closed.jsonl"
         prefix = b'\xef\xbb\xbf{"seq":7,"kind":"other"}\n'
         def run(raw, code, limit=None, require_revisit=False, batches=False, outcomes=False, recording=None,
-                next_logs=(), period=None):
+                next_logs=(), period=None, default_rotation=False):
             path.write_bytes(raw)
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--live-log", str(path)]
             if limit is not None:
@@ -1342,6 +1423,8 @@ def cli(steady, churn, failed, controls, distribution):
                 args += ["--require-recording", recording]
             if period is not None:
                 args += ["--require-scan-period-ms", str(period)]
+            if default_rotation:
+                args.append("--require-default-rotation")
             whole = hashlib.sha256(raw)
             for i, (data, expected) in enumerate(next_logs):
                 other = path
