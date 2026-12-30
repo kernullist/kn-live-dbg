@@ -429,6 +429,16 @@ For closed device runs, match the recording and snapshot, verify
 each raw payload hash and reconcile capture with publication.
 Keep unknown reasons and missing files in the denominator.
 
+For [dynamic relocation diagnostics](COMMAND_REFERENCE.md#dynamic-relocation-diagnostics),
+run `tools/validate-process-layout.ps1`, `tools/validate-image-slice.ps1`
+and `tools/validate-hidden-process.ps1`. Exercise a valid function
+override followed by an unsupported symbol. Check the full symbol
+width, payload length and overlap rejection. Require unchanged output
+buffers on failure. Compare a recording without the column, an
+incomplete column and a fully tagged session. Count each event even
+when no recipe was saved. Recheck prior claim publications offline
+and compare reported metadata to the retained PE where possible.
+
 For [image read drops](ARCHITECTURE.md#image-read-drop-stages), compare
 the closed pipeline breakdown with the final image ledger. Check the
 two rejected maxima against their respective byte limits. Test a

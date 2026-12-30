@@ -5,6 +5,10 @@ from pathlib import PureWindowsPath
 
 
 LANES = ("first_difference", "observation_gap", "repeat_or_clean")
+DYNAMIC_RELOCATION = frozenset((
+    "not_checked no_table_reported parsed load_config_unavailable location_invalid header_unavailable "
+    "table_limit table_unavailable unsupported_version invalid_table unsupported_guard_import "
+    "unsupported_symbol override_rejected overlapping_fixups range_invalid").split())
 MIB = 1 << 20
 DROP_COUNTS = ("before_ticket_exception", "retention_denied", "estimate_limit", "slice_inputs_unavailable",
                "payload_limit", "archive_failed", "queue_rejected", "after_ticket_exception")
@@ -128,6 +132,7 @@ class ImagePublication:
     def __init__(self, evidence):
         self.evidence = evidence
         self.reads = {}
+        self.relocation = Counter()
         self.slices = defaultdict(dict)
         self.subjects = {}
         self.manifests = {}
@@ -206,6 +211,10 @@ class ImagePublication:
         if saved:
             self.location(f["read_set_path"], "image-reads")
         status, recipe = f["reference_persistence"], flag(f["verification_recipe_preserved"])
+        if "reference_dynamic_relocation" in f:
+            disposition = f["reference_dynamic_relocation"]
+            check(type(disposition) is str and disposition in DYNAMIC_RELOCATION)
+            self.relocation[disposition] += 1
         check(status in ("committed", "failed", "not_captured", "not_attempted"))
         check(type(f["reference_failure"]) is str and (status == "failed" or not f["reference_failure"]))
         check(type(f["slice_recipe_path"]) is str and type(f["slice_recipe_failure"]) is str)
@@ -294,6 +303,10 @@ class ImagePublication:
     def finish(self, recording):
         f = self.final
         report = dict(matched=False, passed=False, read_rows=len(self.reads), manifest_rows=len(self.manifests))
+        # Each session has one producer. Older sessions lack the column
+        # entirely. An unreported status is not evidence of an absent table.
+        check(not self.relocation or sum(self.relocation.values()) == len(self.reads))
+        report["dynamic_relocation"] = dict(sorted(self.relocation.items())) if self.relocation else None
         if f is None or "image_retention" not in f or "collection_timing_json" not in f:
             return report
         timing = self.evidence(f, "collection_timing_json")

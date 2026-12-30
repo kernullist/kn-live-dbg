@@ -1,5 +1,21 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P03/P16 · 동적 재배치 처리 결과
+
+`a751be45`에서 이어갔다. [실제 장치·재생 결과](docs/VALIDATION.md#dynamic-relocation-diagnostics-on-2026-12-30), [상태 값과 판독법](docs/COMMAND_REFERENCE.md#dynamic-relocation-diagnostics), [판정과의 경계](docs/ARCHITECTURE.md#dynamic-relocation-diagnostics)를 참조한다.
+
+- **구현·모의 검증** 이미지 읽기 이벤트와 독립 게시 검사에 동적 재배치 정보의 처리 결과 15종을 추가했다. 미지원 기호, 잘린 항목, 겹치는 범위와 혼합 표에서 부분 결과를 채택하지 않았다. 이전 레시피와 허용 범위는 그대로다. 기본 프로세스, 레이아웃, 이미지 조각·순회, 컨트롤러 전체 시험과 공개 자료 검사를 통과했다.
+- **실제 장치** 237,921ms 동안 이벤트 1,344건과 읽기 파일 37개를 기록했다. 가드 가져오기 제어 전송 미지원 26건, 표 미보고 11건이다. 보존한 9개 참조 파일로 27개 기록을 모두 대조했다. 크기 한도로 원본이 없는 10개는 미검증이다. 드라이버·등록·추적 세션 정리를 확인했다.
+- **오프라인** 기존 조각 34개·순회 17개와 새 조각 27개·순회 12개의 원래 판정을 재현했다. 각 기록의 대형 순회 1개는 레시피가 없었다. 새 기록의 비교 실패 범위 692개는 동적 재배치 표가 미완성이었다. 새 기록을 변경해 해시를 다시 계산한 74건을 거부했다.
+- **미충족** 미지원 기호가 있는 표의 비교와 64 MiB 초과 참조 보존, 전체 이미지 비교는 미완료다. CID 19회 중 1회 미호출, 일반 후보 8개 첫 성공 대기, 종합 종료 코드 3이다.
+
+### 재개 순서
+
+1. 콜백 분할 수집의 연결 교체를 확인한다. 중단한 구간 재개 시 이전 연결을 거부하는 시점, 이전 이력 폐기와 새 순회 시작을 구분한다. [연결 경계](docs/ARCHITECTURE.md#callback-discovery-across-turns)와 [모의·실제 범위](docs/VALIDATION.md#callback-discovery-continuations-on-2026-12-30)를 참조한다.
+2. 일반 후보의 첫 성공·재방문, CID 중단 후 재시도 차단, 대형 이미지와 미지원 재배치의 범위, 100 MiB 자연 교체·슬롯 재사용, ASan 초기화 실패와 C4744 경고가 남았다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 독립 평가를 이어간다. Gate 0은 진행 중이다.
+
+
 ## 2026-12-30 · Gate 0 P03/P06/P16 · 이미지 참조 보존 실패 사유
 
 `c85c9a1c`에서 이어갔다. [검증 결과와 미충족 기준](docs/VALIDATION.md#reference-retention-failures-on-2026-12-30), [실패 필드](docs/COMMAND_REFERENCE.md#reference-retention-failures)와 [비동기 참조 보존](docs/ARCHITECTURE.md#asynchronous-image-reference-content-preparation)을 참조한다.

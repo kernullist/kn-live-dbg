@@ -40715,3 +40715,82 @@ candidates still waited at a 231,578 ms active-success gap. The
 largest dispatch gap was 15,250 ms. These observations do not
 close Gate 0 or establish an acceptable deployment cost. All 186
 public content tests passed.
+
+## Dynamic relocation diagnostics on 2026-12-30
+
+**Existing device evidence.** Independently read the load
+configuration and dynamic relocation headers in the 14 retained
+AMD64 PEs from the [reference test](#reference-retention-failures-on-2026-12-30).
+Thirteen had v1 tables beginning with symbol 3, a guard import
+control transfer. The parser accepts only function overrides
+(symbol 7). One reference reported no table. The earlier
+recording contains no per-event label. Its 807 blocked ranges
+had an incomplete dynamic table and valid section and image
+bounds. This does not identify the missing 120,332,520-byte
+reference or any unobserved target contents.
+
+**Change and review.** [Read events](COMMAND_REFERENCE.md#dynamic-relocation-diagnostics)
+now report the [metadata outcome](ARCHITECTURE.md#dynamic-relocation-diagnostics)
+without changing the recipe or opening another file. A valid entry
+before an unsupported one left the original ranges and overrides
+unchanged. The verifier distinguished a high nonzero symbol word,
+a bad version, a truncated payload, a rejected override and
+overlapping fixups. The same narrow record was unsupported in a
+32-bit table and structurally invalid in a 64-bit table. These
+were synthetic controls. They do not indicate live 32-bit coverage.
+
+The layout and queue suites passed 105,120 and 1,017 checks with
+7,819 independent checks. The slice fixture passed 545 checks and
+the independent slice, sweep and graph controls passed 385, 270 and
+1,414 checks. Original publication passed 699 and scoped approval
+passed 868. The standalone run did not exercise an ancestor switch.
+The process suite checked 455 policy and 1,552 scheduler cases and
+1,253 simulated batches across 27 sessions. All 15 event labels,
+a missing field in either of two rows and a raw-only record were
+tested. The reader rejected 103 rehashed changes to publication
+diagnostics. All 186 public content checks passed.
+
+**Controller and prior replay.** The x64 Release controller passed
+`--self-test all` including 198 image read checks. The simulated
+recording suite passed 27,311 checks across 12 trials with all
+receipts. C4244, C4456, C4457 and C4744 warnings remain. Without
+a driver, the new controller rechecked the prior 74-segment journal
+and reproduced the original reports for all 34 slices and 17 of
+18 sweeps. The remaining sweep still lacked a recipe. The byte totals
+matched and all 114 image files retained their sizes and hashes.
+
+**New device run.** The same restricted WDK test driver ran in
+test boot with VBS status 2 and signature status `UnknownError`.
+Without added children the monitor ran 237,921 ms and took 5,047 ms
+to stop. Verified the driver stop, registration removal and trace
+cleanup. The encrypted recording and snapshot matched at 1,344
+events and 9,644,245 bytes without dropped events or rotation.
+
+| Reported dynamic relocation status | Events | With retained PE | Independently confirmed from PE |
+| --- | ---: | ---: | ---: |
+| `unsupported_guard_import` | 26 | 26 | 26 |
+| `no_table_reported` | 11 | 1 | 1 |
+
+Checked all 27 retained references using nine distinct blob hashes.
+Eight files began with the unsupported symbol in their v1 dynamic
+relocation tables. The 26 corresponding recipes had 692 ranges
+with an incomplete table. The other retained file had no reported
+table. The remaining ten events, each with a measured 120,332,520-byte
+file, lacked retained bytes. Their labels could not be independently
+verified. The event counts do not measure unique images.
+
+The independent reader rejected 74 rehashed in-memory changes,
+removing or corrupting each label in turn. With the entire column
+omitted it returned null, the same as on the older recording.
+A valid label cannot authenticate itself. The PE check above
+requires separate retained evidence.
+
+**New offline results.** Verified a closed journal of 58 segments
+and 95 paths. All 27 slices and 12 of 13 sweeps reproduced the
+original claims and passed independent checks. One sweep returned
+`slice_recipe_not_published`. The 86 image artifacts were unchanged.
+Of 2,835,968 requested bytes in the recipes, 31,744 were compared,
+3,584 skipped and 2,800,640 failed. No whole comparison completed.
+The strict reader returned 3. CID completed 18 inventories and was
+not called in one scan. Eight initial candidates were still waiting
+at 232,062 ms. Gate 0 remains open.

@@ -11069,6 +11069,31 @@ An empty or generic older message leaves the cause unknown. Keep
 identity or successful recheck can be inferred from the reason.
 See [controls and device results](VALIDATION.md#reference-retention-failures-on-2026-12-30).
 
+<a id="dynamic-relocation-diagnostics"></a>
+**Dynamic relocation diagnostics**
+
+The [image publication check](#image-publication-diagnostics) groups
+`coverage.image_reads.reference_dynamic_relocation` into
+`image_publication.dynamic_relocation`. Counts are per read-set event.
+One file can contribute many rows. A session with no reported values
+returns null. Mixed present and missing fields or invalid labels are
+inconsistent. A successfully published claim may explain an
+incomplete comparison.
+
+| Value | Metadata observation |
+| --- | --- |
+| `not_checked` | No reported outcome for this reference |
+| `no_table_reported` | No table located from the available directory fields |
+| `parsed` | Dynamic table parser succeeded within its supported scope |
+| `load_config_unavailable`, `location_invalid`, `header_unavailable` | Could not read or locate the declared metadata |
+| `table_limit`, `table_unavailable`, `invalid_table`, `unsupported_version` | Size bound, read, structural or version check stopped parsing |
+| `unsupported_guard_import`, `unsupported_symbol` | First unsupported entry was a guard import control transfer or another unsupported symbol |
+| `override_rejected`, `overlapping_fixups`, `range_invalid` | Function override or range checks failed |
+
+These counts do not establish that a target read occurred or that
+the loader applied a particular change. Compare the [controls and
+retained inputs](VALIDATION.md#dynamic-relocation-diagnostics-on-2026-12-30).
+
 <a id="default-recording-rotation"></a>
 
 **Check the 100 MiB boundary**

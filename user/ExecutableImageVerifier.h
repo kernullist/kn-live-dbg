@@ -67,6 +67,7 @@ struct ExecutableSweepReference
     std::wstring Failure;
     bool ContentRechecked = false;
     bool ContentStable = false;
+    executable_image::DynamicRelocationStatus DynamicRelocation = executable_image::DynamicRelocationStatus::NotChecked;
 };
 
 // A single comparison owns this lease. Preparation may happen on a dedicated

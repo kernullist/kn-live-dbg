@@ -48,6 +48,66 @@ namespace executable_image
         std::vector<uint32_t> Targets;
     };
 
+    // Diagnostic only. Comparison eligibility uses the existing metadata
+    // checks. Do not export unrecognized numeric symbols or file offsets.
+    enum class DynamicRelocationStatus : uint8_t
+    {
+        NotChecked,
+        NoTableReported,
+        Parsed,
+        LoadConfigUnavailable,
+        LocationInvalid,
+        HeaderUnavailable,
+        TableLimit,
+        TableUnavailable,
+        UnsupportedVersion,
+        InvalidTable,
+        UnsupportedGuardImport,
+        UnsupportedSymbol,
+        OverrideRejected,
+        OverlappingFixups,
+        RangeInvalid,
+    };
+
+    inline const wchar_t* DynamicRelocationName(DynamicRelocationStatus status)
+    {
+        switch (status)
+        {
+        case DynamicRelocationStatus::NotChecked:
+            return L"not_checked";
+        case DynamicRelocationStatus::NoTableReported:
+            return L"no_table_reported";
+        case DynamicRelocationStatus::Parsed:
+            return L"parsed";
+        case DynamicRelocationStatus::LoadConfigUnavailable:
+            return L"load_config_unavailable";
+        case DynamicRelocationStatus::LocationInvalid:
+            return L"location_invalid";
+        case DynamicRelocationStatus::HeaderUnavailable:
+            return L"header_unavailable";
+        case DynamicRelocationStatus::TableLimit:
+            return L"table_limit";
+        case DynamicRelocationStatus::TableUnavailable:
+            return L"table_unavailable";
+        case DynamicRelocationStatus::UnsupportedVersion:
+            return L"unsupported_version";
+        case DynamicRelocationStatus::InvalidTable:
+            return L"invalid_table";
+        case DynamicRelocationStatus::UnsupportedGuardImport:
+            return L"unsupported_guard_import";
+        case DynamicRelocationStatus::UnsupportedSymbol:
+            return L"unsupported_symbol";
+        case DynamicRelocationStatus::OverrideRejected:
+            return L"override_rejected";
+        case DynamicRelocationStatus::OverlappingFixups:
+            return L"overlapping_fixups";
+        case DynamicRelocationStatus::RangeInvalid:
+            return L"range_invalid";
+        default:
+            return L"unknown";
+        }
+    }
+
     struct DiskPeMetadata
     {
         BY_HANDLE_FILE_INFORMATION FileIdentity = {};
@@ -90,6 +150,7 @@ namespace executable_image
         bool BaseRelocationTableComplete = true;
         bool DynamicRelocationTablePresent = false;
         bool DynamicRelocationTableComplete = true;
+        DynamicRelocationStatus DynamicRelocation = DynamicRelocationStatus::NotChecked;
     };
 
     bool ReadFileBytesAt(HANDLE file, uint64_t offset, uint32_t length, std::vector<uint8_t>* bytes);
@@ -154,7 +215,8 @@ namespace executable_image
         bool pe64,
         uint32_t sizeOfImage,
         std::vector<DiskPeMutableRange>* ranges,
-        std::vector<DiskPeRel32Override>* overrides = nullptr);
+        std::vector<DiskPeRel32Override>* overrides = nullptr,
+        DynamicRelocationStatus* status = nullptr);
     void PopulateDynamicRelocationRanges(
         HANDLE file,
         DiskPeMetadata* metadata,

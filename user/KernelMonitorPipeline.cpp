@@ -1612,6 +1612,7 @@ KmonPublicationResult KernelMonitor::PersistImageReadSet(CapturedImageReads& rea
         event.Evidence[L"slice_recipe_failure"] = sliceWritten ? L"" : (reads.SliceJson.empty() ? L"original_inputs_not_recipe_eligible" : sliceFailure);
         event.Evidence[L"reference_persistence"] = referencePersistence;
         event.Evidence[L"reference_failure"] = referenceFailure;
+        event.Evidence[L"reference_dynamic_relocation"] = executable_image::DynamicRelocationName(reads.Reference.DynamicRelocation);
         QueueDiagnostic(std::move(event));
     }
     catch (...) {}

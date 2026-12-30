@@ -684,6 +684,7 @@ static std::vector<ExecutablePageResult> AdvanceExecutableSweepImpl(const std::w
             capturedReference->CaptureStatus = L"captured";
         }
         else { capturedReference->CaptureStatus = L"retention_unavailable"; }
+        capturedReference->DynamicRelocation = metadata.DynamicRelocation;
     }
     const auto finishReference = [&]()
     {
@@ -1171,12 +1172,49 @@ bool ExecutableImageVerifierSelfTest()
             append(IMAGE_BDD_DYNAMIC_RELOCATION{0, 0, 0});
             std::vector<DiskPeMutableRange> ranges;
             std::vector<DiskPeRel32Override> overrides;
-            reviewCheck(ParseDynamicRelocationTable(dvrt, true, 0x7000, &ranges, &overrides) &&
+            using Status = DynamicRelocationStatus;
+            auto status = Status::NotChecked;
+            reviewCheck(ParseDynamicRelocationTable(dvrt, true, 0x7000, &ranges, &overrides, &status) &&
+                status == Status::Parsed &&
                 overrides.size() == 1 && overrides[0].Rva == 0x1151 && overrides[0].Targets == std::vector<uint32_t>({0x1300, 0x1400}),
                 "DVRT retains qualified target alternatives");
+            const auto rejectTable = [&](const std::vector<uint8_t>& table, Status reason, bool wide = true)
+            {
+                std::vector<DiskPeMutableRange> unchanged{{123, 4}};
+                std::vector<DiskPeRel32Override> noOverrides;
+                auto diagnostic = Status::Parsed;
+                return !ParseDynamicRelocationTable(table, wide, 0x7000, &unchanged, &noOverrides, &diagnostic) &&
+                    diagnostic == reason && unchanged.size() == 1 && unchanged[0].Rva == 123 &&
+                    unchanged[0].Size == 4 && noOverrides.empty();
+            };
+            auto guarded = dvrt;
+            const uint64_t guardSymbol = IMAGE_DYNAMIC_RELOCATION_GUARD_IMPORT_CONTROL_TRANSFER;
+            std::memcpy(guarded.data() + sizeof(IMAGE_DYNAMIC_RELOCATION_TABLE), &guardSymbol, sizeof(guardSymbol));
+            reviewCheck(rejectTable(guarded, Status::UnsupportedGuardImport) &&
+                std::wstring(DynamicRelocationName(Status::UnsupportedGuardImport)) == L"unsupported_guard_import",
+                "unsupported guard entry stays incomplete");
+            auto mixed = dvrt;
+            mixed.insert(mixed.end(), guarded.begin() + sizeof(IMAGE_DYNAMIC_RELOCATION_TABLE), guarded.end());
+            const IMAGE_DYNAMIC_RELOCATION_TABLE combined{1, 160};
+            std::memcpy(mixed.data(), &combined, sizeof(combined));
+            reviewCheck(rejectTable(mixed, Status::UnsupportedGuardImport), "no partial output from a mixed table");
+            guarded[0] = 2;
+            reviewCheck(rejectTable(guarded, Status::UnsupportedVersion), "version checked before symbol");
+            guarded[0] = 1;
+            guarded[16] = 69;
+            reviewCheck(rejectTable(guarded, Status::InvalidTable), "entry extent checked before symbol");
+            guarded[16] = 68;
+            guarded[15] = 1;
+            reviewCheck(rejectTable(guarded, Status::UnsupportedSymbol), "symbol comparison uses the full width");
+            const std::vector<uint8_t> narrow{1, 0, 0, 0, 8, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0};
+            reviewCheck(rejectTable(narrow, Status::UnsupportedGuardImport, false) &&
+                rejectTable(narrow, Status::InvalidTable), "entry width follows the image");
+            auto invalidOverride = dvrt;
+            invalidOverride[20] = 255;
+            reviewCheck(rejectTable(invalidOverride, Status::OverrideRejected), "function override rejection classified");
             auto overlapping = dvrt;
             std::memcpy(overlapping.data() + 54, overlapping.data() + 52, 2);
-            reviewCheck(!ParseDynamicRelocationTable(overlapping, true, 0x7000, &ranges, &overrides),
+            reviewCheck(rejectTable(overlapping, Status::OverlappingFixups),
                 "overlapping DVRT fixups rejected");
             {
                 std::vector<uint8_t> repeated;

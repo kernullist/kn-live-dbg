@@ -15584,6 +15584,25 @@ blob controls compare multi-chunk hashes with an independent Python SHA-256.
 These controls do not establish native workload SLOs or close the remaining
 whole-pipeline timing and synchronous final-fence work.
 
+### Dynamic relocation diagnostics
+
+For a recorded comparison, the PE reader keeps the outcome of its
+dynamic relocation table check. The comparison copies this label
+only after the source file passes its identity check. The writer
+adds it to [the read event](COMMAND_REFERENCE.md#dynamic-relocation-diagnostics).
+It describes the metadata used for that turn. It can repeat across
+several turns from the same cached preparation. An unavailable
+snapshot and an incomplete table can occur together.
+
+For a v1 table, check the declared size and entry bounds before
+classifying the symbol. The first unsupported symbol stops the
+parse. Even a fully processed prefix cannot supply a partial set of
+normalization ranges. The existing completeness flag still prevents
+a comparison with an incomplete table. No symbol support, exclusions
+or accepted layouts are added. Keep this diagnostic outside the
+canonical normalization, slice recipe and original claim. Replaying
+an older claim cannot recover a missing diagnostic event.
+
 ## Execution reference scheduling
 
 The analysis thread admits execution references through a bounded queue:

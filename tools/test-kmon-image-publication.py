@@ -4,6 +4,8 @@ from copy import deepcopy
 import hashlib
 import io
 import json
+from pathlib import Path
+import runpy
 
 
 def scenario(source, *, dropped=0, terminal=True, recipe=True):
@@ -108,7 +110,36 @@ def publication_controls(run, source, api, reject):
     assert good["matched"] and good["passed"] and good["read_commits"] == good["complete_batches"] == 1
     assert good["terminal_manifests"] == good["sweep_claims"] == good["sweep_commits"] == 1
     assert good["drop_stages"] is None
-    assert all(type(v) is int for k, v in good.items() if k not in ("matched", "passed", "journal_closed", "drop_stages"))
+    assert good["dynamic_relocation"] is None
+    assert all(type(v) is int for k, v in good.items()
+               if k not in ("matched", "passed", "journal_closed", "drop_stages", "dynamic_relocation"))
+    # A fully published comparison can still report unavailable metadata.
+    for classification in (
+            "not_checked no_table_reported parsed load_config_unavailable location_invalid header_unavailable "
+            "table_limit table_unavailable unsupported_version invalid_table unsupported_guard_import "
+            "unsupported_symbol override_rejected overlapping_fixups range_invalid").split():
+        tagged = deepcopy(rows)
+        tagged[-5]["evidence"]["reference_dynamic_relocation"] = classification
+        assert read(tagged, 0) == dict(good, dynamic_relocation={classification: 1})
+    raw_tagged = scenario(source, recipe=False)
+    raw_tagged[-5]["evidence"]["reference_dynamic_relocation"] = "unsupported_guard_import"
+    assert read(raw_tagged, 3)["dynamic_relocation"] == {"unsupported_guard_import": 1}
+    publication = runpy.run_path(str(Path(__file__).with_name("kmon_image_publication.py")))["ImagePublication"]
+    for omitted in (None, 1, 2):
+        partial = publication(api["evidence"])
+        for ordinal in (1, 2):
+            entry = deepcopy(raw_tagged[-5])
+            fields = entry["evidence"]
+            fields.update(read_set_id=str(30 + ordinal), image_sweep_slice=str(ordinal),
+                          read_set_path=f"image-reads/reads-22-{30 + ordinal}.knreads")
+            if omitted == ordinal:
+                del fields["reference_dynamic_relocation"]
+            partial.add(entry)
+        if omitted is None:
+            cut = partial.finish({})
+            assert cut["dynamic_relocation"] == {"unsupported_guard_import": 2} and not cut["matched"]
+        else:
+            reject(lambda: partial.finish({}))
     assert read(modern(), 0)["drop_stages"]["payload_limit"] == 0
     combined = modern(before_ticket_exception="1", retention_denied="2", estimate_limit="3", payload_limit="4",
                       slice_inputs_unavailable="1", archive_failed="2", queue_rejected="3", after_ticket_exception="4",
@@ -171,6 +202,10 @@ def publication_controls(run, source, api, reject):
         assert not read(changed, 3)["passed"]
 
     def variants():
+        for value in ("", "unknown", "3", "parsed ", "PARSED", True, 3, None, [], {}):
+            copy = deepcopy(rows)
+            copy[-5]["evidence"]["reference_dynamic_relocation"] = value
+            yield copy
         for k, value in (("schema", "kn.image_read_drops.v2"), ("new", "0"), ("estimate_limit_bytes", "2097154"),
                          ("payload_limit_bytes", "2096895"), ("max_rejected_estimate_bytes", "2097152"),
                          ("max_rejected_estimate_bytes", "2097153"), ("max_rejected_payload_bytes", "2096896"),

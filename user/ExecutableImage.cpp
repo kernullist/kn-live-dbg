@@ -869,7 +869,7 @@ namespace executable_image
         return true;
     }
 
-    bool ParseDynamicRelocationTable(
+    static DynamicRelocationStatus ParseDynamicTable(
         const std::vector<uint8_t>& bytes,
         bool pe64,
         uint32_t sizeOfImage,
@@ -880,17 +880,20 @@ namespace executable_image
             sizeOfImage == 0 ||
             bytes.size() < sizeof(IMAGE_DYNAMIC_RELOCATION_TABLE))
         {
-            return false;
+            return DynamicRelocationStatus::InvalidTable;
         }
 
         std::vector<DiskPeMutableRange> parsedRanges;
         std::vector<DiskPeRel32Override> parsedOverrides;
         IMAGE_DYNAMIC_RELOCATION_TABLE table = {};
         std::memcpy(&table, bytes.data(), sizeof(table));
-        if (table.Version != 1 ||
-            table.Size != bytes.size() - sizeof(table))
+        if (table.Size != bytes.size() - sizeof(table))
         {
-            return false;
+            return DynamicRelocationStatus::InvalidTable;
+        }
+        if (table.Version != 1)
+        {
+            return DynamicRelocationStatus::UnsupportedVersion;
         }
 
         const size_t tableEnd = sizeof(table) + table.Size;
@@ -901,7 +904,7 @@ namespace executable_image
                 pe64 ? sizeof(IMAGE_DYNAMIC_RELOCATION64) : sizeof(IMAGE_DYNAMIC_RELOCATION32);
             if (tableEnd - cursor < entryHeaderSize)
             {
-                return false;
+                return DynamicRelocationStatus::InvalidTable;
             }
 
             uint64_t symbol = 0;
@@ -923,21 +926,24 @@ namespace executable_image
 
             if (payloadSize > tableEnd - cursor - entryHeaderSize)
             {
-                return false;
+                return DynamicRelocationStatus::InvalidTable;
             }
 
             const uint8_t* payload = bytes.data() + cursor + entryHeaderSize;
-            if (symbol != IMAGE_DYNAMIC_RELOCATION_FUNCTION_OVERRIDE ||
-                !ParseFunctionOverrideDynamicRelocations(
+            if (symbol != IMAGE_DYNAMIC_RELOCATION_FUNCTION_OVERRIDE)
+            {
+                // Only classify the first unsupported entry after checking
+                // its extent. No partial mask is usable on failure.
+                return symbol == IMAGE_DYNAMIC_RELOCATION_GUARD_IMPORT_CONTROL_TRANSFER ?
+                    DynamicRelocationStatus::UnsupportedGuardImport : DynamicRelocationStatus::UnsupportedSymbol;
+            }
+            if (!ParseFunctionOverrideDynamicRelocations(
                     payload,
                     payloadSize,
                     sizeOfImage,
                     &parsedRanges, overrides != nullptr ? &parsedOverrides : nullptr))
             {
-                // Other DVRT symbol formats use different record layouts.
-                // Unknown records make the deep comparison incomplete; they
-                // must never become a clean result through broad masking.
-                return false;
+                return DynamicRelocationStatus::OverrideRejected;
             }
 
             cursor += entryHeaderSize + payloadSize;
@@ -945,7 +951,7 @@ namespace executable_image
 
         if (cursor != tableEnd)
         {
-            return false;
+            return DynamicRelocationStatus::InvalidTable;
         }
 
         std::sort(
@@ -973,14 +979,17 @@ namespace executable_image
             DiskPeMutableRange& previous = normalized.back();
             const uint64_t previousEnd =
                 static_cast<uint64_t>(previous.Rva) + previous.Size;
-            if (range.Rva < previousEnd) { return false; } // ambiguous fixups
+            if (range.Rva < previousEnd)
+            {
+                return DynamicRelocationStatus::OverlappingFixups;
+            }
             if (range.Rva <= previousEnd)
             {
                 const uint64_t mergedEnd = std::max(previousEnd, rangeEnd);
                 const uint64_t mergedSize = mergedEnd - previous.Rva;
                 if (mergedSize > std::numeric_limits<uint32_t>::max())
                 {
-                    return false;
+                    return DynamicRelocationStatus::RangeInvalid;
                 }
                 previous.Size = static_cast<uint32_t>(mergedSize);
             }
@@ -991,7 +1000,23 @@ namespace executable_image
         }
         *ranges = std::move(normalized);
         if (overrides != nullptr) { *overrides = std::move(parsedOverrides); }
-        return true;
+        return DynamicRelocationStatus::Parsed;
+    }
+
+    bool ParseDynamicRelocationTable(
+        const std::vector<uint8_t>& bytes,
+        bool pe64,
+        uint32_t sizeOfImage,
+        std::vector<DiskPeMutableRange>* ranges,
+        std::vector<DiskPeRel32Override>* overrides,
+        DynamicRelocationStatus* status)
+    {
+        const auto outcome = ParseDynamicTable(bytes, pe64, sizeOfImage, ranges, overrides);
+        if (status)
+        {
+            *status = outcome;
+        }
+        return outcome == DynamicRelocationStatus::Parsed;
     }
 
     void PopulateDynamicRelocationRanges(
@@ -1001,11 +1026,21 @@ namespace executable_image
         uint32_t loadConfigSize,
         bool pe64)
     {
-        if (file == INVALID_HANDLE_VALUE ||
-            metadata == nullptr ||
-            loadConfigRva == 0 ||
-            loadConfigSize < sizeof(uint32_t))
+        if (metadata == nullptr)
         {
+            return;
+        }
+        metadata->DynamicRelocation = DynamicRelocationStatus::NotChecked;
+        if (file == INVALID_HANDLE_VALUE)
+        {
+            return;
+        }
+        if (loadConfigRva == 0 || loadConfigSize < sizeof(uint32_t))
+        {
+            if (loadConfigRva == 0 && loadConfigSize == 0)
+            {
+                metadata->DynamicRelocation = DynamicRelocationStatus::NoTableReported;
+            }
             return;
         }
 
@@ -1019,6 +1054,7 @@ namespace executable_image
         {
             metadata->DynamicRelocationTablePresent = true;
             metadata->DynamicRelocationTableComplete = false;
+            metadata->DynamicRelocation = DynamicRelocationStatus::LoadConfigUnavailable;
             return;
         }
 
@@ -1103,11 +1139,13 @@ namespace executable_image
             // An older load-config can legitimately predate DVRT fields.
             if (tableVa == 0 && tableOffset == 0 && tableSection == 0)
             {
+                metadata->DynamicRelocation = DynamicRelocationStatus::NoTableReported;
                 return;
             }
 
             metadata->DynamicRelocationTablePresent = true;
             metadata->DynamicRelocationTableComplete = false;
+            metadata->DynamicRelocation = DynamicRelocationStatus::LocationInvalid;
             return;
         }
 
@@ -1122,6 +1160,7 @@ namespace executable_image
             tableHeader.size() < sizeof(IMAGE_DYNAMIC_RELOCATION_TABLE))
         {
             metadata->DynamicRelocationTableComplete = false;
+            metadata->DynamicRelocation = DynamicRelocationStatus::HeaderUnavailable;
             return;
         }
 
@@ -1131,6 +1170,7 @@ namespace executable_image
         if (table.Size > kMaxDynamicRelocationTableBytes)
         {
             metadata->DynamicRelocationTableComplete = false;
+            metadata->DynamicRelocation = DynamicRelocationStatus::TableLimit;
             return;
         }
 
@@ -1138,10 +1178,12 @@ namespace executable_image
         if (totalSize > std::numeric_limits<uint32_t>::max())
         {
             metadata->DynamicRelocationTableComplete = false;
+            metadata->DynamicRelocation = DynamicRelocationStatus::TableLimit;
             return;
         }
 
         std::vector<uint8_t> tableBytes;
+        metadata->DynamicRelocation = DynamicRelocationStatus::TableUnavailable;
         if (!ReadDiskBytesForRva(
                 file,
                 *metadata,
@@ -1153,7 +1195,7 @@ namespace executable_image
                 tableBytes,
                 pe64,
                 metadata->SizeOfImage,
-                &metadata->DynamicRelocationRanges, &metadata->Rel32Overrides))
+                &metadata->DynamicRelocationRanges, &metadata->Rel32Overrides, &metadata->DynamicRelocation))
         {
             metadata->DynamicRelocationTableComplete = false;
             metadata->DynamicRelocationRanges.clear();
@@ -1167,6 +1209,7 @@ namespace executable_image
             if (metadata->SizeOfImage == 0 || rangeEnd > metadata->SizeOfImage)
             {
                 metadata->DynamicRelocationTableComplete = false;
+                metadata->DynamicRelocation = DynamicRelocationStatus::RangeInvalid;
                 metadata->DynamicRelocationRanges.clear();
                 metadata->Rel32Overrides.clear();
                 return;
