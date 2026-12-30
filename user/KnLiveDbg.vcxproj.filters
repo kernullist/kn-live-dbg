@@ -1195,6 +1195,9 @@
     <ClInclude Include="KmonDriverPassTiming.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="KmonDriverInventory.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="KmonEventRing.h">
       <Filter>Header Files</Filter>
     </ClInclude>

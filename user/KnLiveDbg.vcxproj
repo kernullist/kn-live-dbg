@@ -485,6 +485,7 @@
     <ClInclude Include="KmonAnalysisWork.h" />
     <ClInclude Include="KmonDiscoveryScheduling.h" />
     <ClInclude Include="KmonDriverPassTiming.h" />
+    <ClInclude Include="KmonDriverInventory.h" />
     <ClInclude Include="KmonUserInventory.h" />
     <ClInclude Include="KmonUserDeepScheduling.h" />
     <ClInclude Include="KmonUserModuleDebt.h" />

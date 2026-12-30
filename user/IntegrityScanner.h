@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+class KmonDriverInventory;
+
 struct ModuleIntegritySectionRecord
 {
     std::wstring Name;
@@ -333,7 +335,8 @@ public:
     IntegrityScanner(DeviceClient& device, SymbolEngine& symbols);
 
     bool ScanModules(const ModuleIntegrityOptions& options, ModuleIntegrityResult* result, std::wstring* error);
-    bool ScanDrivers(const DriverIntegrityOptions& options, DriverIntegrityResult* result, std::wstring* error);
+    bool ScanDrivers(const DriverIntegrityOptions& options, DriverIntegrityResult* result, std::wstring* error,
+        KmonDriverInventory* pass = nullptr);
     bool InspectDriverObject(
         const std::wstring& filter,
         bool includeDispatch,
@@ -347,7 +350,8 @@ public:
     bool ScanDeviceDriverBackrefs(
         const std::set<uint64_t>& knownDriverObjects,
         DeviceBackrefResult* result,
-        std::wstring* error);
+        std::wstring* error,
+        KmonDriverInventory* pass = nullptr);
     // P0 follow-up: bounded sweep of the driver object type list for
     // DRIVER_OBJECTs that neither the \Driver directory nor a \Device
     // back-reference reaches. The type-list link offset is calibrated against
@@ -358,7 +362,8 @@ public:
         const std::set<uint64_t>& deviceDriverObjects,
         DriverTypeListResult* result,
         std::wstring* error,
-        uint64_t reportAfter = 0);
+        uint64_t reportAfter = 0,
+        KmonDriverInventory* pass = nullptr);
 
 private:
     DeviceClient& device_;

@@ -6,6 +6,11 @@
 #include <iterator>
 #include <string>
 
+enum class KmonDriverMetadata
+{
+    Unreported, Retained, Sequence, Generation, PreviousFailure, Window, Clock, Changed, Unavailable, Invalid, Count
+};
+
 // The discovery worker owns this fixed-size record. Nothing borrowed by
 // a scanner outlives its call. Publish only the most recent closed pass.
 class KmonDriverPassTiming
@@ -57,6 +62,14 @@ public:
         return ok;
     }
 
+    void NoteInventory(KmonDriverMetadata state) noexcept
+    {
+        if (Measuring && Count >= 3 && Count <= Calls.size())
+        {
+            Calls[Count - 1].Metadata = state;
+        }
+    }
+
     void Finish(uint64_t tick, Outcome outcome, bool valid) noexcept
     {
         Invalid = Invalid || !Open || Measuring || !valid || tick < Last;
@@ -73,6 +86,9 @@ public:
         }
         static constexpr const wchar_t* names[] = {L"modules", L"directory", L"backrefs", L"type_list"};
         static_assert(std::size(names) == static_cast<size_t>(Call::Count));
+        static constexpr const wchar_t* states[] = {L"", L"retained", L"sequence", L"generation", L"previous_failure",
+            L"window", L"clock", L"changed", L"unavailable", L"invalid"};
+        static_assert(std::size(states) == static_cast<size_t>(KmonDriverMetadata::Count));
         const auto number = [](uint64_t value)
         {
             return L"\"" + std::to_wstring(value) + L"\"";
@@ -93,7 +109,14 @@ public:
             json += L"{\"call\":\"";
             json += names[i];
             json += L"\",\"begin_ms\":" + number(part.Begin) + L",\"end_ms\":" + number(part.End) +
-                L",\"result\":\"" + part.Result + L"\"}";
+                L",\"result\":\"" + part.Result + L"\"";
+            if (part.Metadata > KmonDriverMetadata::Unreported && part.Metadata < KmonDriverMetadata::Count)
+            {
+                json += L",\"metadata_state\":\"";
+                json += states[static_cast<size_t>(part.Metadata)];
+                json += L"\"";
+            }
+            json += L"}";
         }
         return json + L"],\"outside_calls_ms\":" + number(outside) + L"}";
     }
@@ -104,6 +127,7 @@ private:
         uint64_t Begin = 0;
         uint64_t End = 0;
         const wchar_t* Result = nullptr;
+        KmonDriverMetadata Metadata = KmonDriverMetadata::Unreported;
     };
     std::array<Interval, static_cast<size_t>(Call::Count)> Calls{};
     size_t Count = 0;

@@ -91,6 +91,13 @@ public:
         }
         return State->DriverPass.Measure(call, clock, operation);
     }
+    void NoteDriverInventory(KmonDriverMetadata state) noexcept
+    {
+        if (State->Active == KmonDiscoveryPhase::UnbackedDrivers)
+        {
+            State->DriverPass.NoteInventory(state);
+        }
+    }
     // Retain only an ordinal. Each entry must rebind before running a
     // section. Failed setup and exceptions leave no cursor for a new cycle.
     template<class Prepare, class Execute, class Yield, class Stopping, class Clock>

@@ -1,4 +1,5 @@
 #include "IntegrityScanner.h"
+#include "KmonDriverInventory.h"
 #include "ExecutableImage.h"
 
 #include "../shared/KnLiveDbgIoctl.h"
@@ -1707,6 +1708,24 @@ namespace
         return ok;
     }
 
+    void DescribeDriverDispatch(const std::vector<KernelModuleInfo>& modules, SymbolEngine* names,
+        DriverDispatchRecord& dispatch)
+    {
+        // KMON consumes owner and range evidence, never the presentation
+        // symbol. Use the same inventory for membership and its label.
+        const auto* target = FindModuleForAddress(modules, dispatch.Function);
+        dispatch.InLoadedModule = target != nullptr;
+        if (names)
+        {
+            AnnotatePointer(*names, dispatch.Function, &dispatch.ModuleName, &dispatch.SymbolName);
+        }
+        else
+        {
+            dispatch.ModuleName = target ? target->ImageName : std::wstring();
+            dispatch.SymbolName.clear();
+        }
+    }
+
     bool AppendFastIoDispatchRecords(
         const std::vector<uint8_t>& table,
         const std::vector<KernelModuleInfo>& modules,
@@ -1759,16 +1778,7 @@ namespace
             dispatch.Index = 100 + index;
             dispatch.Name = fastIoNames[index];
             dispatch.Function = function;
-            const KernelModuleInfo* target = FindModuleForAddress(modules, function);
-            if (target != nullptr)
-            {
-                dispatch.ModuleName = target->ImageName;
-            }
-            if (symbols != nullptr)
-            {
-                AnnotatePointer(*symbols, function, &dispatch.ModuleName, &dispatch.SymbolName);
-            }
-            dispatch.InLoadedModule = target != nullptr;
+            DescribeDriverDispatch(modules, symbols, dispatch);
             dispatch.InOwningImage = haveOwnerEnd && function >= ownerStart && function < ownerEnd;
             if (!dispatch.InLoadedModule)
             {
@@ -1800,7 +1810,8 @@ namespace
         const TypeFieldInfo& fastIoField,
         const TypeFieldInfo& unloadField,
         const TypeFieldInfo& majorFunctionField,
-        DriverIntegrityRecord* record)
+        DriverIntegrityRecord* record,
+        bool resolveDispatchNames)
     {
         bool ok = false;
 
@@ -1893,8 +1904,7 @@ namespace
                 dispatch.Index = index;
                 dispatch.Name = MajorFunctionName(index);
                 dispatch.Function = function;
-                AnnotatePointer(symbols, function, &dispatch.ModuleName, &dispatch.SymbolName);
-                dispatch.InLoadedModule = FindModuleForAddress(modules, function) != nullptr;
+                DescribeDriverDispatch(modules, resolveDispatchNames ? &symbols : nullptr, dispatch);
 
                 uint64_t ownerStart = record->DriverStart;
                 uint64_t ownerSize = record->DriverSize;
@@ -1955,7 +1965,7 @@ namespace
                     ReadKernelInteger(device, record->FastIoDispatch, sizeof(uint32_t), &tableSize, nullptr) &&
                     tableSize >= 8 && tableSize <= 0x200 && (tableSize - 8) % 8 == 0 &&
                     ReadKernelBytes(device, record->FastIoDispatch, static_cast<uint32_t>(tableSize), &table, &ignored) &&
-                    AppendFastIoDispatchRecords(table, modules, &symbols, record);
+                    AppendFastIoDispatchRecords(table, modules, resolveDispatchNames ? &symbols : nullptr, record);
                 if (!record->FastIoCoverageComplete)
                 {
                     AppendNote(&record->Notes, L"FastIoDispatch callback coverage is incomplete");
@@ -3951,7 +3961,8 @@ bool IntegrityScanner::ScanModules(const ModuleIntegrityOptions& options, Module
     return ok;
 }
 
-bool IntegrityScanner::ScanDrivers(const DriverIntegrityOptions& options, DriverIntegrityResult* result, std::wstring* error)
+bool IntegrityScanner::ScanDrivers(const DriverIntegrityOptions& options, DriverIntegrityResult* result, std::wstring* error,
+    KmonDriverInventory* pass)
 {
     bool ok = false;
 
@@ -3967,7 +3978,7 @@ bool IntegrityScanner::ScanDrivers(const DriverIntegrityOptions& options, Driver
         }
 
         *result = DriverIntegrityResult{};
-        if (!symbols_.LoadKernelModules(error))
+        if (!(pass ? pass->Prepare(symbols_, KmonDriverInventory::View::Directory, error) : symbols_.LoadKernelModules(error)))
         {
             break;
         }
@@ -4147,7 +4158,8 @@ bool IntegrityScanner::ScanDrivers(const DriverIntegrityOptions& options, Driver
                     fastIoDispatch,
                     driverUnload,
                     majorFunction,
-                    &record))
+                    &record,
+                    pass == nullptr))
             {
                 if (record.Suspicious)
                 {
@@ -4227,7 +4239,8 @@ bool IntegrityScanner::InspectDeviceStack(
 bool IntegrityScanner::ScanDeviceDriverBackrefs(
     const std::set<uint64_t>& knownDriverObjects,
     DeviceBackrefResult* result,
-    std::wstring* error)
+    std::wstring* error,
+    KmonDriverInventory* pass)
 {
     // The back-reference pass costs one device read per \Device entry, so it
     // is bounded well below the \Driver walk limit.
@@ -4248,7 +4261,7 @@ bool IntegrityScanner::ScanDeviceDriverBackrefs(
         *result = DeviceBackrefResult{};
         result->DriverObjectsKnown = knownDriverObjects.size();
 
-        if (!symbols_.LoadKernelModules(error))
+        if (!(pass ? pass->Prepare(symbols_, KmonDriverInventory::View::Backrefs, error) : symbols_.LoadKernelModules(error)))
         {
             break;
         }
@@ -4647,7 +4660,8 @@ bool IntegrityScanner::ScanTypeListDriverObjects(
     const std::set<uint64_t>& deviceDriverObjects,
     DriverTypeListResult* result,
     std::wstring* error,
-    uint64_t reportAfter)
+    uint64_t reportAfter,
+    KmonDriverInventory* pass)
 {
     // The chain is walked to the list head or the cycle guard; the cap keeps a
     // corrupted list from turning the sweep into an unbounded loop.
@@ -4670,7 +4684,7 @@ bool IntegrityScanner::ScanTypeListDriverObjects(
         result->DriverObjectsKnown = knownDriverObjects.size();
         result->DeviceObjectsKnown = deviceDriverObjects.size();
 
-        if (!symbols_.LoadKernelModules(error))
+        if (!(pass ? pass->Prepare(symbols_, KmonDriverInventory::View::TypeList, error) : symbols_.LoadKernelModules(error)))
         {
             break;
         }
@@ -5263,7 +5277,8 @@ bool IntegrityScanner::InspectDriverObject(
                     fastIoDispatch,
                     driverUnload,
                     majorFunction,
-                    &record))
+                    &record,
+                    true))
             {
                 if (!record.FastIoCoverageComplete)
                 {
@@ -6040,8 +6055,25 @@ bool IntegrityFastIoSelfTest()
     record.FastIoDispatch = 0xffff900001000000ull;
     if (!AppendFastIoDispatchRecords(table, modules, nullptr, &record) ||
         record.Dispatch.size() != 2 || !record.Dispatch[0].InOwningImage ||
+        !record.Dispatch[0].InLoadedModule || record.Dispatch[0].ModuleName != driver.ImageName ||
+        !record.Dispatch[0].SymbolName.empty() || record.Dispatch[1].InLoadedModule ||
+        !record.Dispatch[1].ModuleName.empty() || !record.Dispatch[1].SymbolName.empty() ||
         record.Dispatch[0].Suspicious || !record.Dispatch[1].Suspicious ||
         !record.Suspicious || record.SuspiciousDispatchCount != 1)
+    {
+        return false;
+    }
+    DriverDispatchRecord edge{};
+    edge.Function = driverBase + driver.Size - 1;
+    edge.SymbolName = L"obsolete";
+    DescribeDriverDispatch(modules, nullptr, edge);
+    if (!edge.InLoadedModule || edge.ModuleName != driver.ImageName || !edge.SymbolName.empty())
+    {
+        return false;
+    }
+    ++edge.Function;
+    DescribeDriverDispatch(modules, nullptr, edge);
+    if (edge.InLoadedModule || !edge.ModuleName.empty() || !edge.SymbolName.empty())
     {
         return false;
     }

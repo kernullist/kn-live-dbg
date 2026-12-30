@@ -427,6 +427,12 @@ file digest and source evidence for that case.
   rows, including earlier waits. Test skipped and zero-duration calls,
   false results, cancellation, exceptions, a retry and reset separately.
   Mutate intervals and phase counts and recompute the test digests.
+- Run `tools/validate-symbol-index.ps1` with the [driver inventory](ARCHITECTURE.md#driver-inventory-within-a-discovery-pass)
+  controls. Check generation changes, order, expiry on either side
+  of the query and loss of inventory separately. In the live test
+  read `metadata_state` and each scanner result independently.
+  Compare queue delays in all attempts, including deadlines in
+  unrelated phases. Preserve older records without the flags.
 
 Run the offline controller with `--self-test timeline` for equal IDs after
 clear, short pages and the frozen tail. In `--self-test console`, check

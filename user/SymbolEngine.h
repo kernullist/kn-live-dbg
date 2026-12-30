@@ -124,6 +124,7 @@ public:
 
 private:
     friend struct SymbolEngineTestAccess;
+    friend class KmonDriverInventory;
     bool EnumKernelModules(std::vector<KernelModuleInfo>* modules, std::wstring* error);
     std::wstring ResolveModuleImagePath(const KernelModuleInfo& module) const;
     bool EnsureModuleSymbolsLoaded(const KernelModuleInfo& module, std::wstring* error, uint64_t timeoutMs = 60000);

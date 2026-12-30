@@ -799,6 +799,48 @@ def driver_controls(check, schedule, histogram, expected, due, dispatch, previou
                                           backrefs=dict(elapsed_ms=8, queue_overlap_ms=8, result="returned_false"),
                                           type_list=dict(elapsed_ms=16, queue_overlap_ms=16, result="returned_true")))
     same(check(), dict(expected, last_driver_pass=costs))
+    tracked = deepcopy(costs)
+    for backrefs, type_list in (("retained", "retained"), ("retained", "generation"), ("changed", "sequence"),
+                                ("unavailable", "sequence"), ("previous_failure", "sequence")):
+        calls[2]["metadata_state"] = tracked["calls"]["backrefs"]["metadata_state"] = backrefs
+        calls[3]["metadata_state"] = tracked["calls"]["type_list"]["metadata_state"] = type_list
+        same(check(), dict(expected, last_driver_pass=tracked))
+    for state in ("unavailable", "window", "missing", "retained", "changed", "clock", "previous_failure"):
+        calls[3]["metadata_state"] = state
+        reject(check)
+    calls[2]["metadata_state"] = "retained"
+    calls[3]["metadata_state"] = "sequence"
+    reject(check)
+    # The inventory comparison occurs inside each scanner call. Only
+    # the gap between the two calls sets an observable lower bound.
+    stretched = deepcopy(schedule)
+    slow = stretched["last_driver_pass"]
+    slow_phase = stretched["phases"][-1]
+    for delay in (9999, 10000):
+        slow["dispatch_ms"] = slow_phase["last_attempt_ms"] = "1"
+        slow["end_ms"] = slow_phase["last_return_ms"] = str(delay + 25)
+        slow_phase["service"] = histogram([delay + 24])
+        slow["outside_calls_ms"] = str(delay + 1)
+        for c, (a, b) in zip(slow["calls"], ((1, 1), (1, 11), (11 + delay, 21 + delay), (21 + delay, 24 + delay))):
+            c.update(begin_ms=str(a), end_ms=str(b))
+        slow["calls"][2]["metadata_state"] = "retained"
+        slow["calls"][3]["metadata_state"] = "window"
+        stretched["phases"][0]["last_attempt_ms"] = "20000"
+
+        def compare():
+            return API["driver_pass_cost"](stretched, [20000, 20000, 20000], 20000)
+
+        if delay == 9999:
+            assert compare()["calls"]["backrefs"]["metadata_state"] == "retained"
+        else:
+            reject(compare)
+    del calls[2]["metadata_state"]
+    reject(check)
+    del calls[3]["metadata_state"]
+    for i, value in ((0, "retained"), (1, "generation"), (2, "false"), (2, 1), (2, "retained")):
+        calls[i]["metadata_state"] = value
+        reject(check)
+        del calls[i]["metadata_state"]
     for n, remaining in ((1, "55"), (2, "33")):
         detail.update(calls=calls[:n], outside_calls_ms=remaining)
         reject(check)

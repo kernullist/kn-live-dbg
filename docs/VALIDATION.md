@@ -39316,3 +39316,131 @@ installed 22621 UCRT headers and libraries to the compiler resolved
 the missing headers. Startup failed with `0xC0000142`. A separate
 MSVC 14.44 build failed at `interception_win.cpp:193` before tests.
 Neither run qualifies as sanitizer coverage.
+
+## Driver inventory checks on 2026-12-30
+
+**Reason for the change.** The [timed pass](#driver-pass-timing-on-2026-12-30)
+refreshed its inventory before each dependent view. Full refreshes
+also discarded broker metadata. The [revised pass](ARCHITECTURE.md#driver-inventory-within-a-discovery-pass)
+still queries the module list three times. It tests whether the
+current metadata can remain valid through the next query. No
+process work was inserted between the dependent observations.
+
+**Intermediate device runs.** An experimental build (`D582790EA8949B6D`)
+reported two negative reuse flags but could not explain them.
+The driver phase took 10,735 ms. Its fifth process wait overlapped
+for 9,375 ms. Twelve of 14 attempts produced batches. This run
+predated the range checks and the final reason field. The original
+reader for that experiment returned 3. It is excluded from final
+build results.
+
+A second experiment (`69937C0201ABE1E5`) added the [reason field](COMMAND_REFERENCE.md#candidate-discovery-timing).
+At 85 s, the device view reported `previous_failure` and the type
+list `sequence`. The driver phase took 10,844 ms. Its overlap with
+the fifth wait was 9,813 of 10,031 ms. Of eight process attempts
+six produced batches, one expired before dispatch and one was
+cancelled. The reason identifies a failed symbol index request.
+It does not identify an individual module or prove why it failed.
+Inspection showed that the monitor never consumed the nearest
+symbol strings for major functions or Fast I/O. Those lookups
+are now omitted only in this monitor pass.
+
+**Controlled checks.** The MSVC symbol index suite passed 107
+checks with local fixture images and PDBs. The live type layout
+fixture suite passed 116 checks. The driver pass used
+simulated inventories and clocks with real accepted metadata and
+review objects. An unchanged inventory retained symbol and type
+lookup through two comparisons while expiring the old approvals.
+A repeated final call could use neither the old type ID nor the
+old unqualified name. Tests included overlap, duplicate ranges,
+overflow, empty paths or names, replaced and reordered rows, an
+identical path reset, source changes, prior acquisition failure,
+a missing query and an exception. Review added the common range
+check after finding that equal lists could both be ambiguous.
+
+**Paired device runs.** The same short and long runners linked the
+x64 Release objects (`CCAF74949981E7F4` controller). The driver,
+host, watch settings, 5,000 ms
+period and 10,000 ms process age limit were unchanged. The standalone
+device calls had write access disabled. Times are milliseconds.
+
+| Runner SHA-256 prefix | Active / stop | Directory / backrefs / type list | Whole driver pass | Max queue / dispatch gap | Attempts / batches | Rows / bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| `6CACBAF0C43C437A` | 135,750 / 4,015 | 3,329 / 344 / 0 | 3,688 | 20,500 / 29,531 | 12 / 11 | 2,417 / 8,432,553 |
+| `6BFD0284089C0C44` | 85,125 / 672 | 3,359 / 344 / 0 | 3,703 | 2,750 / 11,828 | 8 / 7 | 1,787 / 5,571,185 |
+
+Both dependent calls reported `retained` in both runs. The back-reference
+call returned true and the type list returned false. All six recordings,
+including the two prior runs, reported an empty driver object type
+list. This leaves type-list coverage open. The zero durations reflect
+clock resolution. In the long run the fifth wait overlapped
+the driver pass for 2,906 of 3,140 ms. That process scan then ran for
+3,844 ms without expiry. The driver pass overlapped no recorded wait
+in the short run. The eighth scan there was cancelled with 1,442 calls.
+These observations do not isolate a causal speedup or establish a bound.
+
+The long run reached 19 phase kinds, 55 peer dispatches, one CPU
+return, the page phase and module inventory. Its last wait overlapped
+`hook_callbacks` for 20,297 of 20,500 ms and expired before entry.
+That callback phase took 21,266 ms. The short run reached 15 phase
+kinds and 33 peer dispatches. It did not enter the callback phase
+or finish CPU integrity. Each run exercised all ten groups.
+
+The long run included one incomplete CID inventory and four first
+observations. The short run recorded neither. All 18 retained initial
+candidates in each run remained unobserved. Neither run had a revisit.
+Each strict replay still exited 3. All 4,204 EFS rows matched the saved
+exports with no drops or rotations. The reader rejected 22 rehashed
+metadata edits per recording and 22 on the earlier 85 s experiment.
+The two [prior recordings](#driver-pass-timing-on-2026-12-30) retained
+their timing agreement and unsuccessful outcomes. All four temporary
+driver registrations were removed and the final process and CLR trace
+checks were clear.
+
+**Snapshot lifetime check.** The controller suite passed on the host
+but the restricted test environment raised `0xC0000008` during the
+discovery integration test. A separate Toolhelp control acquired one
+snapshot and returned to the original process handle count after
+closing it in both environments. Querying that numeric handle value
+after close returned error 6 on the host and raised the exception in
+the restricted environment.
+
+The fixture now checks the handle while it is valid, verifies one
+additional process handle across the forced yield and checks the
+original count after cancellation, restart and stop in the isolated
+process. The count alone cannot distinguish offsetting changes in an
+unrelated concurrent workload. With the rebuilt controller, three
+repetitions in each environment passed 105,913 discovery, 19,543
+inventory and 1,551 deep scheduling checks per repetition.
+
+The rebuilt x64 Release controller (`86A503F1234D583D`) passed 581
+console checks including the dispatch boundary and Fast I/O fixture,
+114 timeline, 127 image read and 3,116 command checks. The recording
+suite passed 12 trials, 27,189 replay checks and eight image controls.
+The default core passed with two optional saved pressure tests skipped.
+The candidate suite covered 1,253 simulated batches and 99 timed scans.
+All 186 public-content controls passed. Existing C4244, C4456 and C4457
+warnings remain. The [sanitizer startup issue](#driver-pass-timing-on-2026-12-30)
+is still open.
+
+**Final device rerun after the fixture correction.** The long runner
+(`5958F32B6CBD6E40`) ran for 212,860 ms and stopped in 3,859 ms.
+The driver phase took 4,125 ms, including 3,766 ms in the directory,
+344 ms in back-references and zero recorded milliseconds in the
+module precheck and type list. Both metadata comparisons retained
+the generation. The type list was empty again. The fifth process
+dispatch waited 3,484 ms, overlapping this phase for 3,281 ms,
+and ran for 4,500 ms without expiry.
+
+All ten groups, 20 phase kinds and 66 peer attempts ran. The CPU
+phase returned once and the page and module phases ran. Process
+attempt 14 expired before dispatch. Its 29,656 ms wait overlapped
+`hook_callbacks` for 29,453 ms of that phase's 30,047 ms. The
+longest dispatch gap was 41,859 ms. Fifteen of 16 attempts produced
+batches. Two had incomplete CID inventories. Five first observations
+and 271 terminated pairs yielded no revisits. All 18 retained initial
+candidates still waited for a first observation. The schedule matched
+and strict replay exited 3. All 2,396 EFS rows (10,080,033 bytes)
+matched the saved export without loss or rotation. Another 22
+rehashed edits failed validation. The runner, test driver, temporary
+registration and CLR session were gone after cleanup.

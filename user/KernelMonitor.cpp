@@ -24,6 +24,7 @@
 #include "IdtScanner.h"
 #include "InputStackScanner.h"
 #include "IntegrityScanner.h"
+#include "KmonDriverInventory.h"
 #include "LeftoverCommon.h"
 #include "MapperRemnantScanner.h"
 #include "MinifilterIrpScanner.h"
@@ -111,36 +112,6 @@ namespace
             return true;
         }
         return false;
-    }
-
-    bool KmonModuleSnapshotComplete(const std::vector<KernelModuleInfo>& modules)
-    {
-        bool complete = !modules.empty();
-        std::vector<std::pair<uint64_t, uint64_t>> ranges;
-        ranges.reserve(modules.size());
-        for (const KernelModuleInfo& module : modules)
-        {
-            if (module.Base < 0xFFFF800000000000ull || module.Size == 0 ||
-                module.Base > (std::numeric_limits<uint64_t>::max)() - module.Size)
-            {
-                complete = false;
-                break;
-            }
-            ranges.emplace_back(module.Base, module.Base + module.Size);
-        }
-        if (complete)
-        {
-            std::sort(ranges.begin(), ranges.end());
-            for (size_t index = 1; index < ranges.size(); ++index)
-            {
-                if (ranges[index].first < ranges[index - 1].second)
-                {
-                    complete = false;
-                    break;
-                }
-            }
-        }
-        return complete;
     }
 
     // This exclusion predicate deliberately includes an unknown inventory.
@@ -8542,20 +8513,29 @@ bool KmonUserInventoryIntegrationSelfTest(std::wstring* diagnostics)
         small.SourceState().Snapshot == INVALID_HANDLE_VALUE, "reserved native row has pinned identity and a closed snapshot");
 
     const auto owner = std::make_unique<KernelMonitor>(); auto& monitor = *owner;
-    HANDLE retained = INVALID_HANDLE_VALUE;
+    DWORD baseline = 0;
+    bool oneSnapshot = false;
     const auto beginPending = [&]()
     {
+        const bool counted = GetProcessHandleCount(GetCurrentProcess(), &baseline) != FALSE;
         monitor.UserInventory = std::make_unique<KernelMonitor::UserInventoryWork>(nullptr, nullptr,
             std::unordered_set<uint32_t>{}, std::vector<std::wstring>{}, std::vector<KmonUserTarget>{}, 0);
         uint64_t clock = 0;
         const auto result = monitor.UserInventory->Run([&]() { const auto now = clock; clock += 13; return now; }, []() { return false; });
-        retained = monitor.UserInventory->SourceState().Snapshot;
-        DWORD flags = 0;
-        check(result == KmonDiscoveryDispatch::Continued && retained != INVALID_HANDLE_VALUE && GetHandleInformation(retained, &flags),
-            "actual snapshot survives a forced cooperative boundary");
+        const HANDLE retained = monitor.UserInventory->SourceState().Snapshot;
+        DWORD flags = 0, held = 0;
+        oneSnapshot = counted && result == KmonDiscoveryDispatch::Continued && retained != INVALID_HANDLE_VALUE &&
+            GetHandleInformation(retained, &flags) && GetProcessHandleCount(GetCurrentProcess(), &held) &&
+            held > baseline && held - baseline == 1;
+        check(oneSnapshot, "one actual snapshot survives a forced cooperative boundary");
     };
+    // The isolated test has joined its workers. Do not query a stale
+    // handle value after close. It can be reused or raise an exception.
     const auto closed = [&]()
-    { DWORD flags = 0; return !GetHandleInformation(retained, &flags) && GetLastError() == ERROR_INVALID_HANDLE; };
+    {
+        DWORD after = 0;
+        return oneSnapshot && GetProcessHandleCount(GetCurrentProcess(), &after) && after == baseline;
+    };
     beginPending();
     monitor.CancelUserInventory();
     check(!monitor.UserInventory && closed() && monitor.LastUserInventory.find(L"\"cancelled\":true") != std::wstring::npos,
@@ -13996,9 +13976,10 @@ KmonDiscoveryDispatch KernelMonitor::ScanUnbackedDriverObjects()
     {
         return KmonDiscoveryDispatch::Cancelled;
     }
+    KmonDriverInventory pass;
     const bool driversReady = DiscoveryScheduling.MeasureDriverCall(DriverCall::Directory, tick, [&]()
     {
-        return scanner.ScanDrivers(options, &result, &error);
+        return scanner.ScanDrivers(options, &result, &error, &pass);
     });
     if (StopRequested.load())
     {
@@ -14303,7 +14284,9 @@ KmonDiscoveryDispatch KernelMonitor::ScanUnbackedDriverObjects()
         }
         const bool backrefsReady = DiscoveryScheduling.MeasureDriverCall(DriverCall::Backrefs, tick, [&]()
         {
-            return scanner.ScanDeviceDriverBackrefs(knownDriverObjects, &backrefs, &backrefError);
+            const bool ready = scanner.ScanDeviceDriverBackrefs(knownDriverObjects, &backrefs, &backrefError, &pass);
+            DiscoveryScheduling.NoteDriverInventory(pass.State());
+            return ready;
         });
         if (StopRequested.load())
         {
@@ -14426,9 +14409,11 @@ KmonDiscoveryDispatch KernelMonitor::ScanUnbackedDriverObjects()
                 std::wstring typeListError;
                 const bool typeListReady = DiscoveryScheduling.MeasureDriverCall(DriverCall::TypeList, tick, [&]()
                 {
-                    return scanner.ScanTypeListDriverObjects(
+                    const bool ready = scanner.ScanTypeListDriverObjects(
                         knownDriverObjects, backrefs.DeviceDriverObjects, &typeList, &typeListError,
-                        DriverTypeListReportAfter);
+                        DriverTypeListReportAfter, &pass);
+                    DiscoveryScheduling.NoteDriverInventory(pass.State());
+                    return ready;
                 });
                 if (StopRequested.load())
                 {

@@ -51,6 +51,11 @@ inline std::wstring DriverPassFixturesJson()
                         {
                             throw std::runtime_error("driver fixture");
                         }
+                        if (call == Call::Backrefs || call == Call::TypeList)
+                        {
+                            scheduler.NoteDriverInventory(name != L"partial" ? KmonDriverMetadata::Retained :
+                                (call == Call::Backrefs ? KmonDriverMetadata::Changed : KmonDriverMetadata::Sequence));
+                        }
                         return result;
                     });
                 };

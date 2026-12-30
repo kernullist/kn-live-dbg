@@ -13191,6 +13191,38 @@ includes setup, result processing and any time spent off CPU. The
 checks the most recent attempt against the process schedule. No
 per-call history, exclusive CPU time or freshness claim is retained.
 
+### Driver inventory within a discovery pass
+
+KMON starts the directory walk with a new symbol generation. It
+queries the loaded modules again for device back-references and
+again for the type list. Every query expires pending symbol reviews.
+The monitor uses the per-record module list to label major function
+and Fast I/O targets. It does not ask for their nearest symbol names.
+Those display strings are unused by this pass. The module checks,
+callback read statuses, reference selection and standalone symbol
+annotations remain in place.
+
+The worker can keep the current broker metadata through these two
+checks only in that order within one pass. The ordered inventory
+must still match by base, size, image name and path. The ranges
+must be nonempty, in kernel space, disjoint and free of overflow.
+The generation must still belong to this engine with no recorded
+index failure.
+An intervening refresh, symbol-path reset, elapsed time of 10 s
+at either check, clock reversal or a mismatch forces a fresh
+generation. A failed query clears the inventory. A failed or skipped
+continuation cannot restart sharing at the type list.
+
+The pass holds a weak generation reference and times. The symbol
+lock covers the comparison and update. It is released before
+the scanner consumes its view. Normal refreshes still clear the
+metadata and opaque layout IDs. Standalone integrity calls keep
+their original refresh behavior. The time check limits when a
+continuation may start using the metadata. It imposes no execution
+deadline. Equal inventory rows cannot rule out replacement at the
+same address or a change to an on-disk image. There is no new
+claim of atomicity across views or of disk or memory integrity.
+
 `coverage.pipeline.discovery_scheduling_json` carries private
 `kn.discovery_scheduling.v1` diagnostics: phase attempts, returns, faults,
 cancellations, continuations, actual service/gap distributions, partial cycles, due-to-first

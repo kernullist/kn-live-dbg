@@ -763,7 +763,7 @@ def driver_pass_cost(scheduler, windows, cutoff):
     previous, outside = first, end - first
     costs = {}
     for i, call in enumerate(calls):
-        require(type(call) is dict and set(call) == {"call", "begin_ms", "end_ms", "result"}
+        require(type(call) is dict and set(call) - {"metadata_state"} == {"call", "begin_ms", "end_ms", "result"}
                 and call["call"] == names[i] and decimal_count(call["begin_ms"]) and decimal_count(call["end_ms"])
                 and call["result"] in ("returned_true", "returned_false", "fault"))
         begin, finish = int(call["begin_ms"]), int(call["end_ms"])
@@ -775,6 +775,27 @@ def driver_pass_cost(scheduler, windows, cutoff):
         previous = finish
         outside -= finish - begin
         costs[names[i]] = dict(elapsed_ms=finish - begin, queue_overlap_ms=overlap(begin, finish), result=call["result"])
+        reported = "metadata_state" in call
+        if i == 3 and call["result"] != "fault":
+            require(reported == ("metadata_state" in calls[2]))
+        if reported:
+            state = call["metadata_state"]
+            require(i >= 2 and state in ("retained", "sequence", "generation", "previous_failure", "window",
+                                         "clock", "changed", "unavailable", "invalid") and call["result"] != "fault")
+            if i == 3:
+                if calls[2]["metadata_state"] == "retained":
+                    require(state != "sequence")
+                else:
+                    require(state in ("sequence", "generation", "unavailable"))
+            if state == "retained":
+                # The inventory checks are inside these two call intervals.
+                # Their exact timestamps cannot be inferred from the edges.
+                require(begin - int(calls[1]["end_ms"]) < 10000)
+            if state == "unavailable":
+                require(call["result"] == "returned_false")
+            if state == "window":
+                require(finish - int(calls[1]["begin_ms"]) >= 10000)
+            costs[names[i]]["metadata_state"] = state
     # A successful refresh must enter the directory. A successful
     # directory must enter the back-reference pass, even if truncated.
     if key == "returned" and 0 < len(calls) < 3:

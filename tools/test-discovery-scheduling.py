@@ -84,6 +84,9 @@ def driver_timing(o, rows):
         for call, start, finish in calls[:0 if name == "retry" else lengths[name]]:
             result = "returned_true" if failure != call else "fault" if name == "fault" else "returned_false"
             measured.append(dict(call=call, begin_ms=str(start), end_ms=str(finish), result=result))
+            if call in ("backrefs", "type_list"):
+                measured[-1]["metadata_state"] = ("retained" if name != "partial" else
+                                                  "changed" if call == "backrefs" else "sequence")
             outside -= finish - start
         o.check(record == dict(attempt=str(attempts), outcome=outcome, dispatch_ms=str(begin), end_ms=str(end),
                                calls=measured, outside_calls_ms=str(outside)), "exact closed driver intervals")

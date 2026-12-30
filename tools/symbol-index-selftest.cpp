@@ -3,6 +3,7 @@
 #include "../user/SchemaArtifact.h"
 #include "../user/ExecutableImage.h"
 #include "../user/SymbolEngine.h"
+#include "../user/KmonDriverInventory.h"
 #include "../user/BrokeredSymbolIndexes.h"
 #include "symbol-index-fixture.h"
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <iostream>
 #include <algorithm>
 #include <chrono>
+#include <stdexcept>
 
 struct SymbolEngineTestAccess
 {
@@ -20,6 +22,32 @@ struct SymbolEngineTestAccess
         engine.ClearMetadata(); engine.modules_ = std::move(modules);
     }
     static size_t Failures(const SymbolEngine& engine) { return engine.indexFailures_.size(); }
+    static bool View(KmonDriverInventory& pass, SymbolEngine& engine, KmonDriverInventory::View view,
+        const std::vector<KernelModuleInfo>& observed, uint64_t begin, uint64_t end, unsigned& queries,
+        bool available = true, bool fault = false)
+    {
+        bool first = true;
+        std::wstring error;
+        return pass.PrepareWith(engine, view, &error, [&]()
+        {
+            const auto tick = first ? begin : end;
+            first = false;
+            return tick;
+        }, [&](std::vector<KernelModuleInfo>* modules)
+        {
+            ++queries;
+            *modules = observed;
+            if (fault)
+            {
+                throw std::runtime_error("inventory query");
+            }
+            return available;
+        });
+    }
+    static void MarkFailed(SymbolEngine& engine, uint64_t base)
+    {
+        engine.indexFailures_[base] = L"fixture";
+    }
     static void SaturateAdmissionHistory(SymbolEngine& engine, uint64_t base)
     {
         // Simulate 512 previously attempted module identities without launching
@@ -40,6 +68,137 @@ namespace
         std::vector<wchar_t> path(32768);
         const auto count = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         return count != 0 && count < path.size() ? std::wstring(path.data(), count) : L"";
+    }
+    void DriverInventoryControls(const std::filesystem::path& root, const SymbolIndex& index)
+    {
+        using View = KmonDriverInventory::View;
+        using Access = SymbolEngineTestAccess;
+        SymbolEngine engine;
+        std::wstring error;
+        Check(engine.Initialize(root.wstring(), &error), "driver pass fixture engine");
+        const KernelModuleInfo module{0xFFFF800180000000ull, index.ImageSize, (root / L"fixture-a.exe").wstring(), L"fixture-a.exe"};
+        auto peer = module;
+        peer.Base += 0x1000000;
+        peer.ImageName = L"second.exe";
+        const std::vector<KernelModuleInfo> inventory{module, peer};
+        unsigned queries = 0;
+        KmonDriverInventory pass;
+        const auto start = [&]()
+        {
+            return Access::View(pass, engine, View::Directory, inventory, 100, 110, queries) && !pass.Reused();
+        };
+        uint64_t address = 0;
+        TypeLayoutInfo layout;
+        Check(start() && engine.ResolveSymbol(L"fixture-a!SymbolFixtureAdd", &address, &error) &&
+            engine.GetTypeLayout(L"fixture-a!PdbIdentityFixture", &layout, &error), "real index and layout in a simulated directory");
+        const auto id = layout.TypeId;
+        const auto review = engine.CaptureReview();
+        Check(review && engine.RetainsReview(*review), "driver directory review initially current");
+        Check(Access::View(pass, engine, View::Backrefs, inventory, 110, 111, queries) && pass.Reused() &&
+            review && review->ReviewExpired() && !engine.RetainsReview(*review) &&
+            engine.ResolveSymbol(L"SymbolFixtureAdd", &address, &error), "backrefs preserve index and expire approval");
+        const auto second = engine.CaptureReview();
+        Check(Access::View(pass, engine, View::TypeList, inventory, 10098, 10099, queries) && queries == 3 &&
+            pass.Reused() && second && second->ReviewExpired() && review && review->ReviewExpired() &&
+            engine.GetTypeLayoutById(module.Base, id, L"fixture-a!PdbIdentityFixture", &layout, &error),
+            "type list rechecks at limit minus one without reviving approvals");
+        Check(Access::View(pass, engine, View::TypeList, inventory, 10099, 10099, queries) && !pass.Reused() &&
+            !engine.ResolveSymbol(L"SymbolFixtureAdd", &address, &error) &&
+            !engine.GetTypeLayoutById(module.Base, id, L"fixture-a!PdbIdentityFixture", &layout, &error),
+            "consumed pass cannot retain index eligibility or opaque IDs");
+        const auto reject = [&](const std::vector<KernelModuleInfo>& changed)
+        {
+            const auto before = queries;
+            Check(start() && Access::View(pass, engine, View::Backrefs, changed, 111, 112, queries) &&
+                pass.State() == KmonDriverMetadata::Changed &&
+                Access::View(pass, engine, View::TypeList, changed, 112, 113, queries) &&
+                pass.State() == KmonDriverMetadata::Sequence && queries == before + 3, "inventory mismatch disarms both continuations");
+        };
+        reject({});
+        reject({module});
+        reject({peer, module});
+        auto altered = inventory;
+        ++altered[1].Base;
+        reject(altered);
+        altered = inventory;
+        ++altered[1].Size;
+        reject(altered);
+        altered = inventory;
+        altered[0].ImagePath += L".new";
+        reject(altered);
+        altered = inventory;
+        altered[0].ImageName = L"Fixture-a.exe";
+        reject(altered);
+        const auto invalid = [&](const std::vector<KernelModuleInfo>& rows)
+        {
+            Check(Access::View(pass, engine, View::Directory, rows, 100, 110, queries) &&
+                Access::View(pass, engine, View::Backrefs, rows, 111, 112, queries) &&
+                pass.State() == KmonDriverMetadata::Invalid,
+                "identical ambiguous or incomplete inventories cannot retain metadata");
+        };
+        invalid({});
+        invalid({module, module});
+        altered = inventory;
+        altered[1].Base = module.Base + 1;
+        invalid(altered);
+        altered[1].Base = UINT64_MAX;
+        invalid(altered);
+        altered[1].Base = 0x180000000ull;
+        invalid(altered);
+        altered = inventory;
+        altered[0].Size = 0;
+        invalid(altered);
+        altered = inventory;
+        altered[1].ImageName.clear();
+        invalid(altered);
+        altered = inventory;
+        altered[0].ImagePath.clear();
+        invalid(altered);
+        for (auto times : {std::pair<uint64_t, uint64_t>{109, 111}, {111, 110}, {111, 10100}, {10100, 10100}})
+        {
+            Check(start() && Access::View(pass, engine, View::Backrefs, inventory, times.first, times.second, queries) &&
+                pass.State() == (times.second >= 10100 ? KmonDriverMetadata::Window : KmonDriverMetadata::Clock),
+                "inventory clock reversal or expiry");
+        }
+        Check(start() && Access::View(pass, engine, View::TypeList, inventory, 111, 112, queries) &&
+            !pass.Reused(), "cannot skip backrefs");
+        Check(start(), "path reset control");
+        engine.SetSymbolPath(root.wstring());
+        Check(Access::View(pass, engine, View::Backrefs, inventory, 111, 112, queries) && pass.State() == KmonDriverMetadata::Generation,
+            "path reset even to identical text disarms continuation");
+        Check(start(), "intervening refresh control");
+        Access::Modules(engine, inventory);
+        const auto afterRefresh = engine.CaptureReview();
+        Check(afterRefresh && Access::View(pass, engine, View::Backrefs, inventory, 111, 112, queries) &&
+            pass.State() == KmonDriverMetadata::Generation && afterRefresh->ReviewExpired(),
+            "an equal inventory installed by another refresh cannot carry a pass forward");
+        Check(start(), "index failure control");
+        Access::MarkFailed(engine, module.Base);
+        Check(Access::View(pass, engine, View::Backrefs, inventory, 111, 112, queries) &&
+            pass.State() == KmonDriverMetadata::PreviousFailure && !Access::Failures(engine), "failed metadata cannot be carried forward");
+        Check(start() && !Access::View(pass, engine, View::Backrefs, inventory, 111, 112, queries, false) &&
+            pass.State() == KmonDriverMetadata::Unavailable && engine.CopyModules().empty(), "failed inventory is discarded");
+        Check(start(), "inventory exception control");
+        bool threw = false;
+        try
+        {
+            Access::View(pass, engine, View::Backrefs, inventory, 111, 112, queries, true, true);
+        }
+        catch (const std::runtime_error&)
+        {
+            threw = true;
+        }
+        Check(threw && !pass.Reused() && engine.CopyModules().empty(), "query exception clears the source");
+        SymbolEngine other;
+        Check(start() && other.Initialize(root.wstring(), &error), "second engine control");
+        Access::Modules(other, inventory);
+        const auto otherReview = other.CaptureReview();
+        Check(otherReview && Access::View(pass, other, View::Backrefs, inventory, 111, 112, queries) &&
+            !pass.Reused() && otherReview->ReviewExpired(), "a matching second source is a different generation");
+        auto detached = engine.CaptureReview();
+        const auto before = queries;
+        Check(detached && !Access::View(pass, *detached, View::Directory, inventory, 111, 112, queries) &&
+            queries == before && engine.RetainsReview(*detached), "a detached review cannot trigger discovery");
     }
     void ApiControls(const std::filesystem::path& root, const SymbolIndex& index)
     {
@@ -216,6 +375,7 @@ namespace
         Check(!GenerateBrokeredSymbolIndex(Executable(), image.wstring(), (root / L"fixture-b.pdb").wstring(), &parsed, &error) && parsed.Symbols.empty(),
             "wrong PDB rejected without stale rows");
         CacheControls(index);
+        DriverInventoryControls(root, index);
         ApiControls(root, index);
     }
 }

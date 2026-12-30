@@ -10796,6 +10796,27 @@ coverage separately. `outside_calls_ms` covers the rest of the
 whole pass. Overlap shows elapsed time in common with a wait and
 does not attribute all the wait to that call.
 
+In newer records the back-reference and type-list calls carry
+`metadata_state` on a boolean return. `retained` means the [same symbol
+generation](ARCHITECTURE.md#driver-inventory-within-a-discovery-pass)
+was kept after another inventory query. This measures eligibility,
+independent of cache hits and scanner success. If the back-reference
+check drops the generation, the type list cannot retain it.
+
+| State | Why metadata could not be retained |
+|---|---|
+| `sequence` | No eligible preceding step |
+| `generation` | The source or its metadata generation changed |
+| `previous_failure` | The engine recorded an index acquisition failure |
+| `clock`, `window` | Reversed clock or the 10 s continuation window elapsed |
+| `invalid`, `changed` | Invalid original inventory or a different ordered list |
+| `unavailable` | The inventory query failed |
+
+For a retained generation the reader can reject an impossible
+gap of at least 10 s from directory return to call entry. The exact
+time of the comparison within a call is unavailable. Older attempts
+and calls interrupted by exceptions may lack this field.
+
 `scan_schedule.matched` reports timing agreement. `passed` also
 requires the recording and outcomes checks. Missing schedule evidence
 or a mismatch leaves durations null and returns 3. Malformed input
