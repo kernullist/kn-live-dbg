@@ -1,4 +1,4 @@
-"""Verify fixed owned-job observations alongside a closed background KMON recording."""
+"""Verify fixed owned-job visits with a closed KMON recording or an isolated pair of trials."""
 
 import argparse
 from bisect import bisect_left
@@ -18,7 +18,7 @@ require, count, decode = (GAPS[name] for name in ("require", "count", "decode"))
 PERIOD = 5000
 QUALIFICATION_MS = 5000
 GAP_LIMIT = 60000
-ROUNDS = {24: 10}
+ROUNDS = {24: 10, 257: 10, 1025: 22}
 BATCH_COUNTS = set("""size change i departed blocked reused n inventory_us qualification_us comparison_us
     epoch started finished compare_start compare_end limit attempted pairs success revisit waiting deferred rows
     issues policy invalid unavailable reconciled lookups reads apis""".split())
@@ -109,10 +109,13 @@ def pairs(b, size, denied):
     return times
 
 
-def batch(b, i, size, epoch, denied):
-    require(type(b) is dict and set(b) == BATCH_COUNTS | {"kind", "denied", "arrivals", "before", "after", "times"}
-            and all(count(b[k]) for k in BATCH_COUNTS))
-    require(b["kind"] == "owned_job_batch" and b["i"] == i and b["denied"] is denied and b["epoch"] == epoch
+def batch(b, i, size, epoch, denied, isolated):
+    # Isolated recordings carry the epoch only in the arrival and stop reports.
+    counters = BATCH_COUNTS - {"epoch"} if isolated else BATCH_COUNTS
+    require(type(b) is dict and set(b) == counters | {"kind", "denied", "arrivals", "before", "after", "times"}
+            and all(count(b[k]) for k in counters))
+    require(b["kind"] == "owned_job_batch" and b["i"] == i and b["denied"] is denied
+            and (isolated or b["epoch"] == epoch)
             and b["size"] == b["n"] == size and b["apis"] == 4
             and not any(b[k] for k in ("departed", "blocked", "invalid", "reused", "change")))
     a = b["arrivals"]
@@ -140,15 +143,20 @@ def histogram(values):
     return dict(count=len(values), max_ms=max(values, default=None), bins=bins)
 
 
-def replay(rows, stop, size, epoch, denied):
+def replay(rows, stop, size, epoch, denied, *, isolated=False):
     first, repeats, attempts, seen, revisited = [], [], set(), {}, set()
     start = rows[0]["started"]
+    first_batch = repeat_batch = None
+    successes = [0] * size
     for i, b in enumerate(rows):
-        times = batch(b, i, size, epoch, denied)
+        times = batch(b, i, size, epoch, denied, isolated)
+        if i:
+            require(rows[i - 1]["finished"] <= b["started"])
         attempts.update(times)
         old = len(repeats)
         for key, (_, end, active) in times.items():
             if active:
+                successes[key] += 1
                 if key in seen:
                     repeats.append(end - seen[key])
                     revisited.add(key)
@@ -156,6 +164,10 @@ def replay(rows, stop, size, epoch, denied):
                     first.append(end - start)
                 seen[key] = end
         require(b["revisit"] == len(repeats) - old and b["waiting"] == size - len(seen))
+        if first_batch is None and len(seen) == size:
+            first_batch = i + 1
+        if repeat_batch is None and len(revisited) == size:
+            repeat_batch = i + 1
 
     require(type(stop) is dict and set(stop) == {"kind", "end", "gaps", "revisits"} and stop["kind"] == "owned_job_stop")
     end, gaps, visits = stop["end"], stop["gaps"], stop["revisits"]
@@ -181,6 +193,8 @@ def replay(rows, stop, size, epoch, denied):
     else:
         ok = proof["passed"] and report["budget"]["passed"]
     return dict(rounds=len(rows), children=size, attempted=sum(b["attempted"] for b in rows),
+                deferred=sum(b["deferred"] for b in rows), all_first_batch=first_batch, all_repeat_batch=repeat_batch,
+                min_successes=min(successes), max_successes=max(successes),
                 unattempted=size - len(attempts), first=len(first), revisit=len(repeats), revisited=len(revisited),
                 waiting=len(pending), unavailable=sum(b["unavailable"] for b in rows),
                 policy_denied=sum(b["policy"] for b in rows), lookups=sum(b["lookups"] for b in rows),
@@ -238,6 +252,38 @@ def overlap(rows, windows):
     return dict(scans=sum(span > 0 for span in spans), elapsed_ms=sum(spans))
 
 
+def rotation(denied, allowed, size):
+    # Both passes start fresh with the same roster. No member has new
+    # priority. Denials cannot earn a retry slot until the third round.
+    def admissions(rows):
+        return [call[0] for b in rows for call in b["before"]]
+
+    refused, admitted = admissions(denied), admissions(allowed)
+    cycle = admitted[:size]
+    return (len(set(cycle)) == size and
+            all(key == cycle[i % size] for series in (refused, admitted) for i, key in enumerate(series)))
+
+
+def isolated_pair(path, sha256):
+    require(GAPS["hex_field"](sha256, 64))
+    with ExitStack() as stack:
+        raw = pinned(*artifact(stack, set(), path, 1 << 20), sha256)
+    require(raw.count(b"\n") == 31)
+    data = [decode(row.decode("utf-8-sig" if i == 0 else "utf-8")) for i, row in enumerate(raw[:-1].split(b"\n"))]
+    epoch = data[0]["arrivals"]["source_epoch"]
+    require(count(epoch) and epoch > 0)
+    trials = []
+    for group, size in ((data[:8], 257), (data[8:], 1025)):
+        rows = group[:-1]
+        result = replay(rows, group[-1], size, epoch, False, isolated=True)
+        result["fifo_matched"] = rotation([], rows, size)
+        result["minimum_spacing_ms"] = min(b["started"] - a["finished"] for a, b in zip(rows, rows[1:]))
+        trials.append(result)
+    require(data[7]["end"]["cutoff_ms"] <= data[8]["started"])
+    return dict(schema="kn.isolated_owned_revisits.v1", report_sha256=sha256, max_candidate_gap_ms=GAP_LIMIT,
+                trials=trials, background=None, passed=all(r["expected"] and r["fifo_matched"] for r in trials))
+
+
 def analyze(report, sha256, selected, recording, snapshot):
     require(GAPS["hex_field"](sha256, 64))
     with ExitStack() as stack:
@@ -254,29 +300,40 @@ def analyze(report, sha256, selected, recording, snapshot):
         positive = replay(allowed, data[-1], size, meta["epoch"], False)
         rows = denied + allowed
         require(meta["active"] <= rows[0]["started"] and data[-1]["end"]["cutoff_ms"] <= meta["request"]
-                and all(a["finished"] <= b["started"] for a, b in zip(rows, rows[1:]))
                 and data[2]["end"]["cutoff_ms"] <= allowed[0]["started"])
         spacing = min(b["started"] - a["finished"] for a, b in zip(rows, rows[1:]))
         native, windows = background(artifact(stack, paths, recording, 100 << 20),
                                      artifact(stack, paths, snapshot, 100 << 20), meta, owner)
     require(windows[0][1] <= rows[0]["started"])
     shared = overlap(allowed, windows)
-    controlled = negative["expected"] and positive["expected"] and spacing >= PERIOD and shared["elapsed_ms"] > 0
+    ordered = rotation(denied, allowed, size)
+    controlled = ordered and negative["expected"] and positive["expected"] and spacing >= PERIOD and shared["elapsed_ms"] > 0
     return dict(schema="kn.owned_revisits.v1", report_sha256=sha256, period_ms=PERIOD, max_candidate_gap_ms=GAP_LIMIT,
-                denied=negative, allowed=positive, minimum_spacing_ms=spacing, allowed_overlap=shared,
+                denied=negative, allowed=positive, fifo_matched=ordered, minimum_spacing_ms=spacing, allowed_overlap=shared,
                 denied_overlap=overlap(denied, windows), control_passed=controlled, background=native,
                 passed=controlled and native["passed"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for option in ("report", "selected", "recording", "snapshot"):
-        parser.add_argument("--" + option, type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--report", type=Path, help="concurrent worker report")
+    mode.add_argument("--isolated-pair", type=Path, help="one standalone file with the 257 and 1025 trials")
+    for option in ("selected", "recording", "snapshot"):
+        parser.add_argument("--" + option, type=Path)
     parser.add_argument("--sha256", type=str.lower, required=True, help="previously saved SHA-256 of the report")
     args = parser.parse_args()
     if not GAPS["hex_field"](args.sha256, 64):
         parser.error("expected 64 hexadecimal digits")
-    result = analyze(**vars(args))
+    inputs = (args.selected, args.recording, args.snapshot)
+    if args.isolated_pair:
+        if any(inputs):
+            parser.error("--isolated-pair cannot be combined with concurrent inputs")
+        result = isolated_pair(args.isolated_pair, args.sha256)
+    else:
+        if not all(inputs):
+            parser.error("--report requires --selected, --recording and --snapshot")
+        result = analyze(args.report, args.sha256, *inputs)
     print(json.dumps(result, separators=(",", ":")))
     return 0 if result["passed"] else 3
 

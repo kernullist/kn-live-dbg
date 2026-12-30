@@ -4000,6 +4000,18 @@ Keep the independent first and repeat counts with each workload.
 illustrates how every selected child can be revisited while the ordinary
 initial set is still entirely unobserved.
 
+For [fixed rosters](VALIDATION.md#fixed-job-rotation-on-2026-12-30),
+use the first complete admission cycle as the reference order. Verify
+that it contains every ordinal once. Compare subsequent slots against
+that order without resetting at batch boundaries, including a partial
+final cycle. A change in batch capacity changes where the next batch
+begins. The two denied rounds share the starting order because both
+histories begin with the same members and a retry is ineligible until
+at least the third round. The isolated pair has no denied pass and
+starts a new cycle for each size. This check applies to stable rosters
+with no arrivals or failed allowed observations. It cannot recover the
+original PID order from an ordinal ledger.
+
 ### Hidden-process boundary service
 
 The admission queue alone does not bound the wait for an after read.

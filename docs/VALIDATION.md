@@ -39819,3 +39819,54 @@ execution policy. The existing PowerShell 7 environment ran
 passed 455 policy and 1,552 scheduler checks, 1,253 batches in 27
 simulated sessions, 1,792 three-batch histories and the independent
 readers. All 186 public-content tests passed.
+
+## Fixed job rotation on 2026-12-30
+
+**Replay of actual device observations.** The [isolated pair](COMMAND_REFERENCE.md#replay-owned-visits)
+reopened the [December 29 fixed rosters](#distinct-candidate-revisits-on-2026-12-29)
+in their original order. The older review log confirmed the length
+of 250,601 bytes and a 12-digit SHA-256 prefix. The full file digest
+was pinned during this replay. The older log did not independently
+authenticate all 64 digits. The reader matched the original arrival
+and stop epochs. It required every admission cycle to follow the
+first observed order, including the last partial cycle.
+
+| Fixed members | Rounds | Attempts | Deferred slots | All first by batch | All repeated by batch | Successes per child | Longest gap |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 257 | 7 | 877 | 922 | 3 | 5 | 3 to 4 | 532 ms |
+| 1,025 | 22 | 2,816 | 19,734 | 9 | 17 | 2 to 3 | 1,578 ms |
+
+Round two for 257 children admitted 109. All other rounds admitted
+128. The minimum gaps between calls were 110 and 109 ms respectively.
+Both trials had zero unattempted members at cutoff. These trials ran
+without a competing worker. Replaying the [24-child concurrent run](#owned-visits-during-background-scans-on-2026-12-30)
+again matched admission order and showed ten successes per child.
+Its ordinary candidate coverage still failed with exit 3.
+
+**Interrupted actual runs.** A local probe used the same device,
+a pinned small waiting child and a 257-member job. At 09:47 UTC,
+the two denied and ten allowed rounds returned. During the subsequent
+wait, available physical memory reached 4,061 MiB at 90,094 ms. The
+4,096 MiB guard stopped the trial. Before a second attempt, five
+samples six seconds apart ranged from 9,175 to 10,731 MiB. At
+09:50 UTC the second run reached 3,145 MiB at 39,297 ms and stopped
+during the allowed pass. Both reports were empty. No normal exit
+count was available for either job. Both temporary services stopped
+and were removed. Separate queries found no test processes, matching
+driver registration or matching CLR trace.
+
+With the test processes and driver gone, 25 system samples from
+09:51:57 to 09:54:17 UTC ranged from 785 to 9,019 MiB available.
+Seventeen were at or below 4,096 MiB. The cause of the variation
+was not established. The larger concurrent device run was deferred.
+Both concurrent sizes and turnover under that workload remain open.
+
+**Simulated controls.** The per-slot model included the reduced second
+round and calculated first and repeat coverage independently. Six
+changes to admission order kept all visit totals and timestamps
+intact but failed the concurrent order check. The isolated mode
+rejected mixed input options, an incorrect epoch, a truncated file
+and swapped trials. The concurrent mode rejected an absent batch
+epoch. The Release candidate suite passed all 1,253 batches across
+27 simulated sessions, 1,792 residence histories and the recording
+tests. All 186 public-content tests passed.

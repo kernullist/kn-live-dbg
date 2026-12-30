@@ -10779,11 +10779,14 @@ python -I -B tools/analyze-owned-revisits.py --report $report --sha256 $reportHa
 The report is limited to 16 KiB, the job ledger to 1 MiB and each
 background copy to 100 MiB. Use four distinct files. The report binds
 both identical background copies and the ordinal ledger by digest.
-This profile expects 24 waiting children, two denied rounds and ten
-allowed rounds, a 5,000 ms period and a 60,000 ms gap limit. Read
-`denied.expected` as a check that denied requests produced no visits.
-`control_passed` also requires the allowed visits, at least 5,000 ms
-from finish to the next start and a positive measured overlap with
+The concurrent profile expects two denied rounds, a 5,000 ms period
+and a 60,000 ms gap limit. Follow with ten allowed rounds for 24 or
+257 children, or 22 for 1,025. Only the small profile has a completed
+[device run with the worker](VALIDATION.md#fixed-job-rotation-on-2026-12-30).
+Read `denied.expected` as a check that denied requests produced no
+visits. `control_passed` also requires FIFO admission, the allowed
+visits, at least 5,000 ms from finish to the next start and a positive
+measured overlap with
 background execution. `background.passed` independently requires a
 matched complete recording and schedule, successful initial revisits
 and coverage within the limit. The output includes analysis overruns
@@ -10794,6 +10797,27 @@ separate results when a criterion fails. Exit 1 withholds output for a
 changed digest, incompatible profile or inconsistent evidence. Exit 2
 indicates invalid arguments. Keep the [lab result](VALIDATION.md#owned-visits-during-background-scans-on-2026-12-30)
 separate from the ordinary KMON and deployment evaluations.
+
+**Replay two isolated rosters**
+
+Use the original 31-line file with seven allowed rounds for 257
+children, a stop, 22 allowed rounds for 1,025 children and a final
+stop. Supply the SHA-256 of that file. The file may be up to 1 MiB.
+
+```powershell
+python -I -B tools/analyze-owned-revisits.py --isolated-pair $pair --sha256 $pairHash
+```
+
+This mode checks the shared epoch from arrivals and stop reports.
+It rejects concurrent inputs. It reports `background` as null.
+Exit 0 applies only to the two fixed trials, FIFO order, the 60,000 ms
+comparison and distinct revisits. The shorter interval between calls
+is measured independently. Exit 3 retains a failed criterion. Parse,
+digest and argument errors use the same codes as the concurrent mode.
+In both modes `all_first_batch` and `all_repeat_batch` are one-based.
+They stay null until the last member qualifies. `deferred` sums
+per-round deferrals. `unattempted` counts distinct children still
+without an attempt at cutoff.
 
 <a id="default-recording-rotation"></a>
 

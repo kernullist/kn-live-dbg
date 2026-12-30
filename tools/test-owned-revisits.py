@@ -1,5 +1,6 @@
 """Simulated owned-job controls invoked by test-candidate-gaps.py, without a driver."""
 
+from bisect import bisect_right
 from copy import deepcopy
 import hashlib
 import json
@@ -77,6 +78,62 @@ def session(start, denied, *, gap=5010):
     return rows + [dict(kind="owned_job_stop", end=end, gaps=gaps, revisits=visits)]
 
 
+def wide(start, denied, size, rounds, *, reduced=False):
+    # A new round begins 5,010 ms later. Slot j belongs to ordinal
+    # j modulo the roster size. Derive each child's service rounds
+    # directly from its slot numbers, independent of the replay reader.
+    samples = session(start, denied)
+    rows = []
+    offsets = [0]
+    for i in range(rounds):
+        at = start + 5010 * i
+        slots = 109 if i == 1 and reduced else 128
+        keys = [(offsets[-1] + j) % size for j in range(slots)]
+        paired = offsets[-1] + slots
+        first = 0 if denied else min(paired, size) - min(offsets[-1], size)
+        offsets.append(paired)
+        lookups = size + slots * (2 if denied else 4)
+        reads, policy = (0, 2 * slots) if denied else (20 * slots, 0)
+        row = deepcopy(samples[0])
+        row.update(size=size, n=size, i=i, limit=slots, started=at, compare_start=at + 1, compare_end=at + 8,
+                   finished=at + 10, attempted=slots, pairs=slots, success=0 if denied else slots,
+                   revisit=0 if denied else slots - first, waiting=size if denied else max(0, size - paired),
+                   deferred=size - slots, rows=lookups + reads + policy, issues=lookups + reads, policy=policy,
+                   unavailable=slots if denied else 0, reconciled=0 if denied else slots,
+                   lookups=lookups, reads=reads, before=[[k, 8, at] for k in keys],
+                   after=[[k, 10, at + 10] for k in keys],
+                   times=[[k, at, at + 10, int(not denied)] for k in sorted(keys)])
+        row["arrivals"].update(batch=i + 1, entered=0 if i else None)
+        rows.append(row)
+
+    def ages(values):
+        bins = [0] * 6
+        for v in values:
+            bins[sum(v > limit for limit in (0, 999, 4999, 29999, 59999))] += 1
+        return dict(count=len(values), max_ms=max(values, default=None), bins=bins)
+
+    stop = samples[-1]
+    end, gaps, visits = stop["end"], stop["gaps"], stop["revisits"]
+    duration = 5010 * (rounds - 1) + 10
+    for obj in (end, gaps, visits):
+        obj.update(batch=rounds, cutoff_ms=start + duration)
+    left = max(0, size - offsets[-1])
+    counts = [[bisect_right(offsets, j) - 1 for j in range(k, offsets[-1], size)] for k in range(size)]
+    hits = [] if denied else [c for c in counts if c]
+    pending = [duration] * (size - len(hits))
+    first = [5010 * c[0] + 10 for c in hits]
+    repeats = [5010 * (b - a) for c in hits for a, b in zip(c, c[1:])]
+    tail = [5010 * (rounds - 1 - c[-1]) for c in hits]
+    end.update(candidates=size, finished_ms=start + duration, unattempted=left, waiting_for_first=ages(pending),
+               open_histories=ages([v for v in tail if v]), last_successful=ages([v for v in tail if not v]))
+    gaps.update(returned=rounds, candidate_ms=size * duration)
+    gaps["initial"].update(entered=size, unattempted=left)
+    for key, values in (("first", first), ("revisit", repeats), ("tail_observed", tail), ("tail_waiting", pending)):
+        gaps["initial"][key] = dict(count=len(values), total_ms=sum(values), max_ms=max(values, default=None))
+    visits["initial"]["tail"] = dict(revisited=sum(len(c) > 1 for c in hits), repeat_successes=len(repeats))
+    return rows + [stop]
+
+
 def simulated(case, schedule, *, gap=5010, offset=0):
     receipt = dict(session_end_json=json.dumps(case["end"]), candidate_gaps_json=json.dumps(case["gaps"]),
                    candidate_revisits_json=json.dumps(case["revisits"]))
@@ -93,9 +150,46 @@ def simulated(case, schedule, *, gap=5010, offset=0):
     return meta, selected, encode(rows)
 
 
+def isolated_controls(path):
+    first = wide(100, False, 257, 7, reduced=True)
+    second = wide(first[-1]["end"]["cutoff_ms"] + 10, False, 1025, 22)
+    with_epochs = first + second
+    rows = deepcopy(with_epochs)
+    for row in rows:
+        row.pop("epoch", None)
+
+    def run(group, code, *options):
+        raw = encode(group)
+        path.write_bytes(raw)
+        args = [sys.executable, "-I", "-B", str(SCRIPT), "--isolated-pair", str(path), "--sha256", digest(raw)]
+        result = subprocess.run(args + list(options), capture_output=True, timeout=30)
+        assert result.returncode == code and bool(result.stdout) == (code in (0, 3)), result.stderr
+        if result.stdout:
+            data = json.loads(result.stdout)
+            assert data["schema"] == "kn.isolated_owned_revisits.v1" and data["background"] is None
+            assert data["passed"] == (code == 0) and "control_passed" not in data
+            return data["trials"]
+
+    small, large = run(rows, 0)
+    assert small["attempted"] == 877 and small["revisit"] == 620 and small["deferred"] == 922
+    assert large["attempted"] == 2816 and large["revisit"] == 1791 and large["deferred"] == 19734
+    run(rows, 2, "--report", str(path))
+    run(rows, 2, "--recording", str(path))
+    run(with_epochs, 1)
+    run(rows[:-1], 1)
+    run(rows[8:] + rows[:8], 1)
+    changed = deepcopy(rows)
+    changed[8]["arrivals"]["source_epoch"] += 1
+    run(changed, 1)
+    changed = deepcopy(rows)
+    changed[-2]["before"].reverse()
+    assert not run(changed, 3)[1]["fifo_matched"]
+
+
 def controls(cases, schedule):
     with tempfile.TemporaryDirectory(prefix="owned-revisits-") as name:
         paths = {k: Path(name) / f"{k}.jsonl" for k in ("report", "selected", "recording", "snapshot")}
+        isolated_controls(paths["report"])
 
         def save(bundle):
             meta, selected, log = bundle
@@ -123,11 +217,15 @@ def controls(cases, schedule):
         assert result["control_passed"] and result["background"]["passed"] and result["passed"]
         assert result["denied"]["waiting"] == 24 and not result["denied"]["gap_passed"]
         assert result["allowed"]["revisit"] == 216 and result["allowed"]["revisited"] == 24
+        assert result["fifo_matched"] and result["allowed"]["all_repeat_batch"] == 2
         assert result["allowed_overlap"] == dict(scans=1, elapsed_ms=10)
         assert result["denied_overlap"] == dict(scans=1, elapsed_ms=10)
         cli("0" * 64, 1)
         cli("a" * 63, 2)
         cli(pin, 1, snapshot=paths["recording"])
+        no_epoch = deepcopy(original)
+        del no_epoch[1][0]["epoch"]
+        cli(save(no_epoch), 1)
         for key in paths:
             pin = save(original)
             with paths[key].open("r+b") as stream:
@@ -144,6 +242,26 @@ def controls(cases, schedule):
         result = cli(save(simulated(steady, schedule, offset=stopped["finished_ms"] - stopped["started_ms"] + 3000)), 3)
         assert not result["control_passed"] and not result["allowed_overlap"]["elapsed_ms"]
         assert API["overlap"]([dict(started=5, finished=10)], [(1, 5), (10, 11)]) == dict(scans=0, elapsed_ms=0)
+
+        for n, rounds, first, repeated in ((257, 10, 3, 5), (1025, 22, 9, 17)):
+            begin = original[1][0]["started"]
+            large = wide(begin, True, n, 2) + wide(begin + 10020, False, n, rounds)
+            bundle = original[0], large, original[2]
+            result = cli(save(bundle), 0)
+            assert result["fifo_matched"] and result["denied"]["unattempted"] == n - 256
+            allowed = result["allowed"]
+            assert allowed["all_first_batch"] == first and allowed["all_repeat_batch"] == repeated
+            assert allowed["min_successes"] == (128 * rounds) // n
+            assert allowed["max_successes"] == (128 * rounds + n - 1) // n
+            assert allowed["deferred"] == (n - 128) * rounds and allowed["revisit"] == 128 * rounds - n
+            # Keep every visit, total and time unchanged while violating order.
+            for i in (1, 3, -2):
+                tampered = deepcopy(bundle)
+                before = tampered[1][i]["before"]
+                before[0], before[1] = before[1], before[0]
+                failure = cli(save(tampered), 3)
+                assert not failure["fifo_matched"] and not failure["control_passed"]
+                assert failure["background"]["passed"] and failure["allowed"] == allowed
 
         changes = [
             ((0, "dir"), "private-502-36"), ((0, "log"), "../kmon-events.501.0.jsonl"),
@@ -188,4 +306,4 @@ def controls(cases, schedule):
         raw = paths["report"].read_bytes().replace(b'{"epoch":', b'{"epoch":1,"epoch":')
         paths["report"].write_bytes(raw)
         cli(digest(raw), 1)
-        print(f"Simulated owned revisits passed, including {len(changes)} rehashed mutations")
+        print(f"Simulated owned revisits passed for 24, 257 and 1025, including {len(changes)} rehashed mutations")

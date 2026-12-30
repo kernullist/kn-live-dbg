@@ -304,6 +304,15 @@ driver removal and trace cleanup even when replay returns 3. The
 [default checks](../tools/test-owned-revisits.py) exercise simulated
 records only.
 
+For a larger fixed roster, verify sustained headroom before the run
+and check it throughout launch, sampling and shutdown. Preserve a
+failed run separately. A missing report or incomplete job exit
+cannot certify coverage. Check the service, traces and remaining
+children even if startup succeeded and the last scan returned. The
+[isolated pair](COMMAND_REFERENCE.md#replay-owned-visits) uses shorter
+spacing and omits the worker. Keep the two [interrupted attempts](VALIDATION.md#fixed-job-rotation-on-2026-12-30)
+open until a complete concurrent capture is available.
+
 **Closed sessions and controller tests**
 
 Reopen a closed test log with the [session reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session).
