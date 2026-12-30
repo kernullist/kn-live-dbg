@@ -3869,6 +3869,35 @@ A completed comparison can find a change. See the [recording check](COMMAND_REFE
 and [device results](VALIDATION.md#resident-image-progress-on-2026-12-30)
 for the separate denominators.
 
+### Image publication diagnostics
+
+The [closed recording reader](../tools/kmon_image_publication.py)
+checks publication for the whole recording, including work no
+longer in the resident set. Read-set and sweep IDs share a collection.
+Join each observed terminal to the queued read ID and ordinal, and
+each terminal manifest to its triggering read. A writer closing an
+unfinished sweep has no such trigger. Cross-check the manifest's
+file, claim and journal outcomes and the order of its outer writer
+timestamps. These checks exclude the individual journal member
+verification steps. File names are labels. The reader opens no
+paths from event data.
+
+The producer increments a slice ordinal before admission. An omitted
+prefix or middle slice therefore leaves a visible gap. The writer
+can only count up to the last ordinal it saw. An unqueued terminal
+can independently expose a missing suffix. Without a terminal and
+with unexplained drops the suffix stays unknown. Missing diagnostic
+rows or writer metadata losses also prevent a match.
+
+Reconcile each retention class separately. Its attempted count
+includes denials. Admitted tickets either finished or were abandoned
+after the reservation. An abandoned ticket cannot identify which
+preparation or queue operation failed. Match the byte counters to
+the reported files and class limits. A file publication, an original
+claim, a journal commit and a terminal sweep are separate facts.
+The [device replay](VALIDATION.md#image-publication-diagnostics-on-2026-12-30)
+exercises these distinctions.
+
 ### Memory reads inside process inventories
 
 During the cross-view scan the CID collector receives the

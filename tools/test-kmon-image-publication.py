@@ -1,0 +1,213 @@
+"""Closed image publication controls invoked from test-candidate-gaps.py."""
+
+from copy import deepcopy
+import hashlib
+import io
+import json
+
+
+def scenario(source, *, dropped=0, terminal=True, recipe=True):
+    rows = deepcopy(source)
+    final = rows[-3]["evidence"]
+    base = dict(observation_schema="kmon.observation.v1", boot_id=final["boot_id"], process_create_time="0",
+                image_sweep_id="22-30", persistence="committed", failure="", store_admission_failure="")
+    ordinal = str(dropped + 1)
+    entry = dict(base, read_set_id="31", image_sweep_slice=ordinal, collection_id="22", retention_class="observation_gap",
+                 read_set_path="image-reads/reads-22-31.knreads", reference_persistence="committed" if recipe else "not_captured",
+                 reference_failure="", verification_recipe_preserved="true" if recipe else "false",
+                 original_claim_recorded="true" if recipe else "false",
+                 original_claim_failure="" if recipe else "slice_not_published",
+                 slice_recipe_path="image-reads/reads-22-31.knslice" if recipe else "",
+                 slice_recipe_failure="" if recipe else "original_inputs_not_recipe_eligible")
+    if terminal:
+        mark = dict(base, read_set_queued_id="31", image_sweep_slice=ordinal, read_set_persistence="queued",
+                    read_operation_id="kmon-image:22:29")
+        rows.insert(-3, dict(pid=0, kind="coverage.image", evidence=mark))
+    rows.insert(-3, dict(pid=0, kind="coverage.image_reads", evidence=entry))
+    timeline = dict(schema="kn.sweep_io.v1", clock_domain="collector_steady_us", collection_id="22", sweep_id="22-30",
+                    ready_us="40", trigger_read_set_id="31" if terminal else None, ready_shutdown=not terminal,
+                    writer_shutdown=not terminal, at_collection_close=not terminal, interleaved_id=None,
+                    interleaved_family=None, interleaved_start_us=None, interleaved_end_us=None,
+                    manifest_start_us="41", manifest_end_us="55", claim_start_us="42", claim_end_us="43",
+                    save_start_us="44", manifest_rename_us="45", save_end_us="46", journal_start_us="47",
+                    segment_accepted_us="50", journal_return_us="54", file_published=True, journal_committed=True,
+                    claim_written=recipe, journal_indexed=True, journal_reused=False, segment_sequence="2", timeline_valid=True)
+    manifest = dict(base, sweep_io_json=json.dumps(timeline), original_claim_recorded="true" if recipe else "false",
+                    original_claim_failure="" if recipe else "slice_recipe_not_published",
+                    terminal_observed="true" if terminal else "false", missing_entries=str(dropped),
+                    collection_commit="committed", collection_commit_failure="", manifest_path="image-sweeps/sweep-22-30.knsweep")
+    rows.insert(-3, dict(pid=0, kind="coverage.image_sweep_manifest", evidence=manifest))
+    policy = dict(schema="kn.image_retention.v1", scope="recording_session", policy="kn.image_retention_partition.v1",
+                  first_retained_requires_complete_journal_batch=True, cross_session_dedup_established=False,
+                  maliciousness_established=False, disk_space_reserved=False, tracked_keys="0", key_limit="8192", classes=[])
+    for i, label in enumerate(("first_difference", "observation_gap", "repeat_or_clean")):
+        size = str((64 if i == 0 else 32) << 20)
+        lane = {"class": label, "slot_limit": "4" if i == 0 else "2", "reference_memory_limit": str(64 << 20),
+                "read_bytes_limit": size, "reference_bytes_limit": str(64 << 20), "recipe_bytes_limit": size}
+        lane.update(dict.fromkeys(("attempted admitted slot_denied reference_denied key_denied preparation_denied "
+                                   "finished complete abandoned in_flight peak reference_held read_bytes "
+                                   "reference_bytes recipe_bytes").split(), "0"))
+        if i == 1:
+            lane.update(attempted=ordinal, admitted=ordinal, abandoned=str(dropped), peak="1", finished="1",
+                        complete="1" if recipe else "0", read_bytes="500", recipe_bytes="300" if recipe else "0",
+                        reference_bytes="400" if recipe else "0")
+        policy["classes"].append(lane)
+    ok, missed = ("1", "0") if recipe else ("0", "1")
+    final.update(image_retention=json.dumps(policy), image_read_sets_queued="1", image_read_sets_written="1",
+                 image_read_sets_failed="0", image_read_sets_pending="0", image_read_sets_dropped=str(dropped),
+                 image_read_ledger_failed="0", image_read_set_bytes="500", image_reference_bytes="400" if recipe else "0",
+                 image_slice_recipe_bytes="300" if recipe else "0", image_reference_blobs_created=ok,
+                 image_reference_blobs_reused="0", image_reference_blobs_failed="0", image_reference_captures_missing=missed,
+                 image_reference_reserved_bytes="0", image_slice_recipes_queued=ok, image_slice_recipes_written=ok,
+                 image_slice_recipes_failed="0", image_slice_recipes_unavailable=missed, image_sweep_manifests_written="1",
+                 image_sweep_manifests_failed="0", image_sweep_manifest_pending="0", image_sweeps_started="1",
+                 image_sweep_terminals_observed="1" if terminal else "0", image_sweep_manifest_admission_denied_slices="0",
+                 image_sweep_manifest_entry_drops="0", image_sweep_metadata_failures="0", image_journal_closed="true",
+                 image_journal_read_batches_committed="1", image_journal_read_batches_failed="0",
+                 image_journal_sweeps_committed="1", image_journal_sweeps_failed="0", image_journal_index_failed="0",
+                 image_journal_close_failed="0", image_store_admission_failed="0",
+                 collection_timing_json=json.dumps(dict(schema="kn.collection_timing.v1", collection_id="22",
+                                                         final=True, writer_finished=True)))
+    return rows
+
+
+def publication_controls(run, source, api, reject):
+    def log(rows):
+        for i, row in enumerate(rows, 1):
+            row["seq"] = i
+        return b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+
+    def read(rows, code):
+        raw = log(rows)
+        return run(raw, code, recording=hashlib.sha256(raw).hexdigest(), publication=True)["image_publication"]
+
+    rows = scenario(source)
+    raw = log(rows)
+    run(raw, 2, publication=True)
+    assert "image_publication" not in run(raw, 0, recording=hashlib.sha256(raw).hexdigest())
+    good = read(rows, 0)
+    assert good["matched"] and good["passed"] and good["read_commits"] == good["complete_batches"] == 1
+    assert good["terminal_manifests"] == good["sweep_claims"] == good["sweep_commits"] == 1
+    assert all(type(v) is int for k, v in good.items() if k not in ("matched", "passed", "journal_closed"))
+    assert ".kn" not in json.dumps(good)
+    parts = raw.splitlines(keepends=True)
+    first, second = b"".join(parts[:-4]), b"".join(parts[-4:])
+    split = run(first, 0, recording=hashlib.sha256(first).hexdigest(), publication=True,
+                next_logs=[(second, hashlib.sha256(second).hexdigest())])
+    assert split["image_publication"] == good
+
+    lost = read(scenario(source, dropped=5), 3)
+    assert lost["matched"] and not lost["passed"]
+    assert lost["visible_ordinal_gaps"] == lost["abandoned"] == lost["missing_entries"] == 5
+    close = read(scenario(source, terminal=False), 3)
+    assert close["matched"] and close["close_manifests"] == 1 and not close["terminal_rows"]
+    raw_only = read(scenario(source, recipe=False), 3)
+    assert raw_only["matched"] and raw_only["read_files"] == 1 and not raw_only["recipes"]
+    # A published recipe can outlive a failed journal batch.
+    failed = deepcopy(rows)
+    f = failed[-3]["evidence"]
+    f.update(image_journal_read_batches_committed="0", image_journal_read_batches_failed="1")
+    policy = json.loads(f["image_retention"])
+    policy["classes"][1]["complete"] = "0"
+    f["image_retention"] = json.dumps(policy)
+    lost_commit = read(failed, 3)
+    assert lost_commit["matched"] and not lost_commit["complete_batches"] and lost_commit["recipes"] == 1
+    # An unqueued terminal exposes further lost ordinals after the last
+    # slice the writer saw. A close manifest cannot cover this suffix.
+    tail = scenario(source, terminal=False)
+    mark = deepcopy(rows[-6])
+    mark["evidence"].update(read_set_queued_id="0", image_sweep_slice="4", read_set_persistence="not_queued")
+    tail.insert(-4, mark)
+    f = tail[-3]["evidence"]
+    f.update(image_sweep_terminals_observed="1", image_read_sets_dropped="3")
+    policy = json.loads(f["image_retention"])
+    policy["classes"][1].update(attempted="4", admitted="4", abandoned="3")
+    f["image_retention"] = json.dumps(policy)
+    missing = read(tail, 3)
+    assert missing["matched"] and missing["visible_ordinal_gaps"] == 2 and missing["unqueued_terminal_rows"] == 1
+    assert missing["missing_entries"] == 0 and missing["dropped"] == 3
+    assert not read(deepcopy(source), 3)["matched"]
+    for i in (-6, -5, -4):
+        incomplete = deepcopy(rows)
+        del incomplete[i]
+        assert not read(incomplete, 3)["matched"]
+    for name, value in (("image_journal_closed", "false"), ("image_read_ledger_failed", "1"),
+                        ("image_store_admission_failed", "1"), ("image_journal_index_failed", "1")):
+        changed = deepcopy(rows)
+        changed[-3]["evidence"][name] = value
+        assert not read(changed, 3)["passed"]
+
+    def variants():
+        for i, fields in (
+            (-6, (("read_set_queued_id", "30"), ("read_operation_id", "kmon-image:23:29"),
+                  ("read_operation_id", "kmon-image:22:30"), ("read_operation_id", "kmon-image:22:32"),
+                  ("image_sweep_slice", "2"), ("read_set_persistence", "not_queued"))),
+            (-5, (("read_set_id", "0"), ("read_set_path", "image-reads/reads-22-34.knreads"),
+                  ("reference_persistence", "failed"), ("retention_class", "unknown"), ("collection_id", "23"),
+                  ("verification_recipe_preserved", "false"), ("original_claim_failure", "missing"),
+                  ("slice_recipe_path", "other/image-reads/reads-22-31.knslice"),
+                  ("image_sweep_slice", "01"), ("image_sweep_id", "22-31"), ("failure", "write_failed"))),
+            (-4, (("terminal_observed", "false"), ("missing_entries", "1"), ("original_claim_recorded", "false"),
+                  ("collection_commit_failure", "failed"),
+                  ("persistence", "failed"), ("collection_commit", "failed"), ("manifest_path", "sweep-22-30.knsweep"),
+                  ("boot_id", "ef" * 16), ("process_create_time", "5"))),
+            (-3, (("image_slice_recipes_queued", "0"), ("image_read_sets_written", "0"),
+                  ("image_reference_blobs_created", "2"), ("image_reference_blobs_failed", "2"),
+                  ("image_slice_recipe_bytes", "302"), ("image_read_set_bytes", "501"),
+                  ("image_sweep_terminals_observed", "0"), ("image_journal_sweeps_committed", "0"),
+                  ("image_reference_captures_missing", "1"), ("image_journal_read_batches_failed", True)))):
+            for k, value in fields:
+                copy = deepcopy(rows)
+                copy[i]["evidence"][k] = value
+                yield copy
+        for name, value in (("collection_id", "21"), ("sweep_id", "22-31"), ("trigger_read_set_id", None),
+                            ("trigger_read_set_id", "32"), ("ready_us", "42"), ("manifest_rename_us", None),
+                            ("journal_return_us", "49"), ("file_published", 1), ("claim_written", False),
+                            ("segment_sequence", "0"), ("journal_reused", True), ("interleaved_family", "captured_page"),
+                            ("at_collection_close", True), ("timeline_valid", 1)):
+            copy = deepcopy(rows)
+            f = copy[-4]["evidence"]
+            io_data = json.loads(f["sweep_io_json"])
+            io_data[name] = value
+            f["sweep_io_json"] = json.dumps(io_data)
+            yield copy
+        for name, value in (("admitted", "2"), ("attempted", "0"), ("complete", "0"), ("peak", "3"),
+                            ("abandoned", "1"), ("reference_held", "1"), ("slot_limit", "3"),
+                            ("reference_bytes", "401"), ("slot_denied", "1"), ("class", "first_difference")):
+            copy = deepcopy(rows)
+            f = copy[-3]["evidence"]
+            policy = json.loads(f["image_retention"])
+            policy["classes"][1][name] = value
+            f["image_retention"] = json.dumps(policy)
+            yield copy
+        for i in (-6, -5, -4):
+            duplicate = deepcopy(rows)
+            duplicate.insert(-3, deepcopy(rows[i]))
+            yield duplicate
+            late = deepcopy(rows)
+            late.insert(-2, late.pop(i))
+            yield late
+        copy = scenario(source, dropped=5)
+        copy[-4]["evidence"]["missing_entries"] = "0"
+        yield copy
+        copy = deepcopy(rows)
+        copy[-3]["evidence"].update(image_journal_read_batches_committed="0", image_journal_read_batches_failed="1")
+        yield copy
+        copy = deepcopy(rows)
+        copy[-4], copy[-5] = copy[-5], copy[-4]
+        yield copy
+        copy = deepcopy(rows)
+        f = copy[-3]["evidence"]
+        policy = json.loads(f["image_retention"])
+        policy["classes"][1]["read_bytes"] = f["image_read_set_bytes"] = "0"
+        f["image_retention"] = json.dumps(policy)
+        yield copy
+
+    count = 0
+    for copy in variants():
+        raw = log(copy)
+        reject(lambda: api["read_parts"]([(io.BytesIO(raw), len(raw), hashlib.sha256(raw).hexdigest())],
+                                         None, False, False, False, require_image_publication=True))
+        count += 1
+    run(raw, 1, recording=hashlib.sha256(raw).hexdigest(), publication=True)
+    print(f"Simulated image publication passed, {count} rehashed changes rejected")

@@ -10912,6 +10912,37 @@ result. Evicted work and deferred admissions remain separate. Neither
 a gap-free comparison nor a low remaining count certifies unchanged
 bytes, execution or durable storage. See [worked results](VALIDATION.md#resident-image-progress-on-2026-12-30).
 
+<a id="image-publication-diagnostics"></a>
+
+**Check image publication diagnostics**
+
+```powershell
+python -I -B tools/analyze-candidate-gaps.py --live-log $log --require-recording $savedSha256 --require-image-publication
+```
+
+The report adds `image_publication` for the closed session. Include all
+rotations with `--next-log`. Add `--require-image-progress` to also
+check final resident work. Neither option opens any named artifacts.
+
+| Field | Meaning |
+| --- | --- |
+| `attempted`, `read_rows`, `dropped` | All read-set admission attempts, recorded writer results and drops |
+| `denied`, `abandoned` | Reservation refused, or ticket released without a finished publication |
+| `read_files`, `recipes`, `slice_claims`, `complete_batches` | Reported raw files, recipes, original claims and complete journal batches |
+| `visible_ordinal_gaps` | Absent earlier ordinals exposed by later slices or an unqueued terminal |
+| `missing_entries` | Missing entries reported inside manifests |
+| `terminal_manifests`, `close_manifests` | Manifests triggered by a terminal slice or by closing an unfinished sweep |
+| `sweep_claims`, `sweep_commits` | Original claims and committed manifest transactions |
+
+`matched` requires consistent accounting with enough context to locate
+losses. `passed` additionally requires nonempty work, complete read
+batches and claims, all terminal manifests with claims and commits,
+a closed journal and no reported drops or storage failures. A file
+can reconcile and return 3. Contradictions return 1. Missing the
+required digest option returns 2. For a separate check of retained
+files, use `--offline !kmon journal` and `--offline !kmon replay-image`
+on explicit trusted paths. See [device results](VALIDATION.md#image-publication-diagnostics-on-2026-12-30).
+
 <a id="default-recording-rotation"></a>
 
 **Check the 100 MiB boundary**

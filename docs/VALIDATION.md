@@ -40145,3 +40145,77 @@ and byte limits, an earlier scan-wide stop, and 24 inconsistent variants.
 It passed 19 CID pairs, 1,110 CID mutations, 1,001 overlap window
 combinations, 1,253 batches in 27 simulated sessions and 1,792
 residence histories. The 186 public-content tests passed.
+
+## Image publication diagnostics on 2026-12-30
+
+**Closed device recordings.** Read the [original six recordings](#cid-coverage-across-scans-on-2026-12-30)
+and the [257](#concurrent-257-child-roster-on-2026-12-30) and
+[1,025](#concurrent-1025-child-roster-on-2026-12-30) child trials
+on the lab host. All 16,676 rows matched the saved file digests and
+ring copies. The [publication check](COMMAND_REFERENCE.md#image-publication-diagnostics)
+matched the reported counts on all eight. Each file returned 3
+with the publication requirement alone on top of the recording check.
+Combining it with CID, scan and resident image checks produced
+the same publication result. No new live driver session ran.
+
+| Trial | Attempts | Raw files | Recipes | Abandoned | Terminal manifests | At close | Sweep claims |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First probe | 38 | 38 | 31 | 0 | 8 | 3 | 10 |
+| Second probe | 35 | 30 | 29 | 5 | 10 | 1 | 10 |
+| Full rotation | 42 | 37 | 36 | 5 | 18 | 3 | 20 |
+| Bounded return | 35 | 30 | 29 | 5 | 9 | 2 | 10 |
+| Epoch correction | 34 | 29 | 28 | 5 | 8 | 3 | 10 |
+| 24 children | 19 | 19 | 19 | 0 | 1 | 2 | 3 |
+| 257 children | 18 | 18 | 18 | 0 | 1 | 2 | 3 |
+| 1,025 children | 30 | 30 | 26 | 0 | 5 | 2 | 6 |
+| Total | 251 | 231 | 216 | 20 | 60 | 18 | 72 |
+
+The four affected manifests each had a sixth slice and lacked the
+first five ordinals. Each terminal reported a 4,830-range traversal
+with 19,758,080 requested bytes. The retention counters had 20
+abandoned tickets, zero class denials and zero writer metadata losses.
+These observations locate the loss after reservation. The specific
+preparation or admission failure is unknown. The other 231 read sets
+had reported file and journal commits. Fifteen had no captured reference
+or eligible slice recipe. All 78 manifests had commits, including 18
+taken at close without a terminal.
+
+**Independent offline verification of device files.** Ran the existing
+x64 lab CLI in `--offline` mode after checking its runtime files.
+Each `!kmon journal` call verified a closed prefix with no unknown
+journal tail or pending segments. No index rebuild was requested.
+The eight collections comprised 364 committed segments and 648
+collection-relative paths. Verified the size and SHA-256 for all
+585 image members against segment records. These comprised 231 raw
+archives, 60 reference blobs, 216 recipes and 78 manifests. The other
+63 paths were outside this image count. Shared content across sessions
+can recur. The image and journal inventories had identical file sizes
+and digests before and after replay.
+
+Ran `!kmon replay-image` on all 216 recipes and 78 manifests. All
+216 slice and 72 sweep publications reproduced the saved assessments.
+The [independent policy checks](../tools/image_scope_claim_oracle.py)
+also passed on all 288. The remaining six manifests each returned
+exit 1 with `slice_recipe_not_published`, no proof and no assessment.
+That includes all four with a missing prefix. Among the 72 successful
+replays, 56 had complete membership and 16 an unknown sweep tail.
+Zero proved a complete comparison across the sweep.
+
+For the 216 recipes alone the proofs counted 47,650,304 requested
+bytes, 31,744 compared, 3,584 excluded and 47,614,976 unreadable.
+Zero changed bytes in this limited evidence cannot establish that
+all images were unchanged. This denominator covers published slices
+across cycles. It differs from the [resident cursor snapshot](#resident-image-progress-on-2026-12-30).
+No collector authentication, execution, continuous mapping lifetime
+or power-loss durability was established. No test driver, process
+or project CLR trace remained after the offline work.
+
+**Review and simulation.** A reported successful file could outlive a
+failed journal batch. The reader now bounds complete tickets by the
+committed count and checks the terminal and the closed suffix separately.
+It rejected 192 rehashed changes in memory on copies of the eight
+recordings. The Release process suite passed the new split recording,
+missing prefix, unqueued terminal, missing input and failed journal
+fixtures, rejecting 70 rehashed changes. The existing 1,253 batches
+in 27 simulated sessions, 1,001 overlap-window combinations and
+186 public-content tests passed.

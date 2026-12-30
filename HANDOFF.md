@@ -1,5 +1,19 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P16 / P03·P06 · 이미지 게시 진단과 보존 원본 재생
+
+`7aa26306`에서 이어갔다. [검증 결과](docs/VALIDATION.md#image-publication-diagnostics-on-2026-12-30), [판독 명령](docs/COMMAND_REFERENCE.md#image-publication-diagnostics)과 [분모](docs/ARCHITECTURE.md#image-publication-diagnostics)를 참조한다.
+
+- **구현**은 `--require-image-publication`과 `--require-recording`을 함께 사용해 조각 순번, 읽기 파일과 재현 입력, 순회 명세, 보존 비용과 저널 결과를 대조한다. 기록 속 경로는 열지 않는다. 모의 변형 70건과 실제 원본의 메모리 복사본 변형 192건을 거부했다. 기본 프로세스 검증과 공개 내용 시험 186건이 통과했다.
+- **기존 실제 장치 기록** 8개 16,676행에서 251건 중 231건이 읽기 파일을 게시했다. 4개 순회에서 각각 첫 다섯 조각이 빠졌다. 보존 승인 후 포기 20건과 일치한다. 명세 78건 중 18건은 종료 시 미완료였고 8개 기록 모두 게시 조건에 미달했다.
+- **별도 오프라인 실행**은 8개 닫힌 저널의 364개 세그먼트와 이미지 파일 585개의 소속·크기·해시를 확인했다. 조각 216건과 순회 72건에서 원래 판정을 재현하고 독립 검사도 통과했다. 순회 6건은 입력 부족으로 재생할 수 없었다. 전체 비교 완료는 0건이다. 새 장치 세션은 열지 않았고 별도 정리 확인도 통과했다.
+
+### 재개 순서
+
+1. 4,830개 범위를 가진 네 순회의 동일한 5개 누락을 조사한다. 보존 예약 후 중단 지점을 구분하고 크기·큐·예산을 지키는지 통제 입력과 실제 기록에서 검증한다. 과거 누락 원인은 단정할 수 없다.
+2. 고정 집합 시험과 별도로 257·1,025 변동 집합의 기아 여부, 일반 후보 첫 성공·재방문과 일부 CID 중단이 남았다. 실제 연결 교체, 100 MiB 자연 교체·슬롯 재사용과 ASan 초기화 실패도 미검증이다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 운영·독립 평가를 이어간다. Gate 0은 진행 중이다.
+
 ## 2026-12-30 · Gate 0 P01/P16 · 1,025개 동시 실행과 CID 호출 한도
 
 `999fbb91`에서 이어갔다. [실제 장치 시험과 정리](docs/VALIDATION.md#concurrent-1025-child-roster-on-2026-12-30), [동시 판독](docs/COMMAND_REFERENCE.md#replay-owned-visits)과 [CID 비용 대조](docs/COMMAND_REFERENCE.md#cid-coverage-across-scans)를 참조한다.

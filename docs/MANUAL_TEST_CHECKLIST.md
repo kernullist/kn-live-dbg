@@ -380,6 +380,15 @@ On separate rehashed copies, change a cursor, overlap failed and skipped
 ranges, shift a read across a page boundary, or move a row after the
 final drain. Confirm rejection and compare the [recorded results](VALIDATION.md#resident-image-progress-on-2026-12-30).
 
+Run the [publication check](COMMAND_REFERENCE.md#image-publication-diagnostics)
+on the same closed files. Compare the per-class reservations, finished
+tickets, dropped attempts, original claims and committed batches.
+Verify a missing prefix and an unqueued terminal separately. Require
+the true trigger only for a terminal manifest. Change the trigger ID,
+file label, journal outcome or a retention count on separate rehashed
+copies. Keep the [diagnostic result](VALIDATION.md#image-publication-diagnostics-on-2026-12-30)
+separate from journal membership and offline replay.
+
 Repeat with `--require-outcomes` alone and with the revisit requirement.
 Compare the [decision counts](VALIDATION.md#candidate-boundary-outcomes-on-2026-12-29)
 with both lifetime samples in the controlled fixture. Check exit time
