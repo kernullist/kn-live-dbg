@@ -314,6 +314,20 @@ def boundary_controls():
     assert checks == 1001
     print(f"Simulated pair overlap passed for {checks} scan window combinations")
 
+    # The first arrival ordinal returns twice, each time as a new child.
+    rotating = [dict(times=[[0, t, t + 5, 1], [1 + i % 2, t + 1, t + 4, 1]]) for i, t in enumerate(range(0, 50, 10))]
+    for stop in range(51):
+        hit = API["boundary_overlap"](rotating, [(0, stop)], continuing=1)
+        keep, fresh = hit["continuing"], hit["later"]
+        resident = sum(t < stop for t in range(0, 50, 10))
+        entrants = sum(t + 1 < stop for t in range(0, 50, 10))
+        assert hit["pairs"] == 10 and hit["overlapping_pairs"] == resident + entrants
+        assert hit["children"] == keep["children"] + fresh["children"] == int(resident > 0) + entrants
+        assert hit["repeated_children"] == keep["repeated_children"] == int(resident > 1)
+        assert fresh["children"] == fresh["overlapping_pairs"] == entrants and not fresh["repeated_children"]
+        assert hit["elapsed_ms"] == keep["elapsed_ms"] == sum(t % 10 < 5 for t in range(stop))
+        assert fresh["elapsed_ms"] == sum(1 <= t % 10 < 4 for t in range(stop))
+
 
 def controls(cases, schedule):
     boundary_controls()
@@ -331,9 +345,11 @@ def controls(cases, schedule):
                 path.write_bytes(content)
             return digest(raw)
 
-        def cli(pin, code, **changes):
+        def cli(pin, code, *, replacement=False, **changes):
             args = [sys.executable, "-I", "-B", str(SCRIPT), "--sha256", pin]
             for key, path in dict(paths, **changes).items():
+                if key == "report" and replacement:
+                    key = "replacement-report"
                 args.extend(("--" + key, str(path)))
             result = subprocess.run(args, capture_output=True, timeout=30)
             assert result.returncode == code and bool(result.stdout) == (code in (0, 3)), result.stderr
@@ -356,6 +372,7 @@ def controls(cases, schedule):
                                                               zero_ms_pairs=0, overlapping_pairs=24,
                                                               children=24, repeated_children=0)
         cli("0" * 64, 1)
+        cli(pin, 1, replacement=True)
         cli("a" * 63, 2)
         cli(pin, 1, snapshot=paths["recording"])
         no_epoch = deepcopy(original)
@@ -398,6 +415,58 @@ def controls(cases, schedule):
                 failure = cli(save(tampered), 3)
                 assert not failure["fifo_matched"] and not failure["control_passed"]
                 assert failure["background"]["passed"] and failure["allowed"] == allowed
+
+            cli(save(bundle), 1, replacement=True)
+            arrivals = 64 if n == 257 else 8
+            stable = n - arrivals
+            control = wide(begin, True, stable, 2)
+            rotating = wide(begin + 10020, False, stable, rounds, change=arrivals)
+            trial = original[0], control + rotating, original[2]
+            pin = save(trial)
+            cli(pin, 1)
+            cli(pin, 2, **{"replacement-report": paths["report"]})
+            result = cli(pin, 0, replacement=True)
+            assert result["schema"] == "kn.owned_turnover.v1" and result["passed"]
+            assert result["fifo_matched"] and result["denied"]["children"] == stable
+            allowed = result["allowed"]
+            assert allowed["continuing"] == allowed["revisited"] == stable
+            assert allowed["later_first"] == allowed["later_reserved"] == arrivals * (rounds - 1)
+            assert not allowed["later_missed"]
+            overlap = result["allowed_boundary_overlap"]
+            assert overlap["later"]["pairs"] == allowed["later_first"]
+            assert overlap["continuing"]["pairs"] == allowed["first"] + allowed["revisit"]
+            # The two scan periods drift apart. A long trial can align
+            # again and include later groups in the intersection.
+            ticks = set()
+            for line in original[2].splitlines():
+                event = json.loads(line)
+                if event["kind"] == "coverage.process_reads":
+                    budget = json.loads(event["evidence"]["process_budget_json"])
+                    ticks.update(range(int(budget["started_ms"]), int(budget["ended_ms"])))
+            hits = [(i, k) for i, row in enumerate(rotating[:-1]) for k, a, b, _ in row["times"]
+                    if not ticks.isdisjoint(range(a, b))]
+            new_hits = sum(k >= stable for _, k in hits)
+            assert overlap["overlapping_pairs"] == len(hits) >= 128
+            assert overlap["continuing"]["overlapping_pairs"] == len(hits) - new_hits
+            assert overlap["later"]["children"] == new_hits and not overlap["later"]["repeated_children"]
+            for i in (0, 4, -2):
+                wrong = deepcopy(trial)
+                before = wrong[1][i]["before"]
+                before[0], before[1] = before[1], before[0]
+                failure = cli(save(wrong), 3, replacement=True)
+                assert not failure["fifo_matched"] and not failure["control_passed"]
+            cli(save((original[0], large[:3] + rotating, original[2])), 1, replacement=True)
+            partial = wide(begin + 10020, False, stable, rounds, change=arrivals, missed=rounds - 1)
+            failed = cli(save((original[0], control + partial, original[2])), 3, replacement=True)
+            assert not failed["control_passed"] and failed["allowed"]["later_missed"] == arrivals
+            assert failed["background"]["passed"]
+            busy, visits, log = simulated(pressure, schedule)
+            # The first scan lasts longer under pressure. Align the
+            # control and positive trial to this recording's third scan.
+            delayed = wide(visits[0]["started"], True, stable, 2)
+            delayed += wide(visits[3]["started"], False, stable, rounds, change=arrivals)
+            busy_result = cli(save((busy, delayed, log)), 3, replacement=True)
+            assert busy_result["control_passed"] and not busy_result["background"]["passed"]
 
         changes = [
             ((0, "dir"), "private-502-36"), ((0, "log"), "../kmon-events.501.0.jsonl"),

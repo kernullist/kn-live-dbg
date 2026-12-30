@@ -312,16 +312,29 @@ def overlap(rows, windows):
     return dict(scans=sum(span > 0 for span in spans), elapsed_ms=sum(spans))
 
 
-def boundary_overlap(rows, windows):
+def boundary_overlap(rows, windows, *, continuing=None):
+    active = [(a, b) for a, b in windows if a < b]
+    result = measure_boundaries(rows, active, continuing)
+    if continuing is not None:
+        # Cohort envelopes can overlap. Measure each union separately.
+        result["continuing"] = measure_boundaries(rows, active, continuing, later=False)
+        result["later"] = measure_boundaries(rows, active, continuing, later=True)
+    return result
+
+
+def measure_boundaries(rows, active, continuing, *, later=None):
     # Replay has checked that every before/after pair contains the common
     # comparison interval. Their union is a single interval per batch.
-    active = [(a, b) for a, b in windows if a < b]
     ends = [end for _, end in active]
     envelopes = []
     hits = Counter()
     pairs = zero = 0
-    for row in rows:
+    for i, row in enumerate(rows):
         times = row["times"]
+        if later is not None:
+            times = [t for t in times if (t[0] >= continuing) == later]
+        if not times:
+            continue
         envelopes.append(dict(started=min(t[1] for t in times), finished=max(t[2] for t in times)))
         for key, start, end, _ in times:
             pairs += 1
@@ -331,7 +344,9 @@ def boundary_overlap(rows, windows):
             # Count each pair once, even when it crosses multiple scans.
             index = bisect_right(ends, start)
             if index < len(active) and active[index][0] < end:
-                hits[key] += 1
+                # A reused arrival ordinal has a new lifetime each round.
+                lifetime = i if continuing is not None and key >= continuing else None
+                hits[lifetime, key] += 1
     return dict(**overlap(envelopes, active), pairs=pairs, zero_ms_pairs=zero,
                 overlapping_pairs=sum(hits.values()), children=len(hits),
                 repeated_children=sum(n >= 2 for n in hits.values()))
@@ -395,7 +410,7 @@ def isolated_turnover(path, sha256):
                 passed=ordered and trial["expected"])
 
 
-def analyze(report, sha256, selected, recording, snapshot):
+def analyze(report, sha256, selected, recording, snapshot, *, replacement=False):
     require(GAPS["hex_field"](sha256, 64))
     with ExitStack() as stack:
         paths = set()
@@ -404,11 +419,14 @@ def analyze(report, sha256, selected, recording, snapshot):
         require(4 < control.count(b"\n") <= max(ROUNDS.values()) + 4)
         raw = control[:-1].split(b"\n")
         data = [decode(row.decode("utf-8")) for row in raw]
-        size = data[0]["size"]
+        size = data[3]["size"]
         require(count(size) and size in ROUNDS and len(data) == ROUNDS[size] + 4)
+        require(not replacement or size in TURNOVER)
+        change = TURNOVER[size][0] if replacement else 0
+        stable = size - change
         denied, allowed = data[:2], data[3:-1]
-        negative = replay(denied, data[2], size, meta["epoch"], True)
-        positive = replay(allowed, data[-1], size, meta["epoch"], False)
+        negative = replay(denied, data[2], stable, meta["epoch"], True)
+        positive = replay(allowed, data[-1], size, meta["epoch"], False, change=change)
         rows = denied + allowed
         require(meta["active"] <= rows[0]["started"] and data[-1]["end"]["cutoff_ms"] <= meta["request"]
                 and data[2]["end"]["cutoff_ms"] <= allowed[0]["started"])
@@ -417,11 +435,12 @@ def analyze(report, sha256, selected, recording, snapshot):
                                      artifact(stack, paths, snapshot, 100 << 20), meta, owner)
     require(windows[0][1] <= rows[0]["started"])
     shared = overlap(allowed, windows)
-    ordered = rotation(denied, allowed, size)
+    ordered = rotation(denied, allowed, stable)
     controlled = ordered and negative["expected"] and positive["expected"] and spacing >= PERIOD and shared["elapsed_ms"] > 0
-    return dict(schema="kn.owned_revisits.v1", report_sha256=sha256, period_ms=PERIOD, max_candidate_gap_ms=GAP_LIMIT,
+    schema = "kn.owned_turnover.v1" if replacement else "kn.owned_revisits.v1"
+    return dict(schema=schema, report_sha256=sha256, period_ms=PERIOD, max_candidate_gap_ms=GAP_LIMIT,
                 denied=negative, allowed=positive, fifo_matched=ordered, minimum_spacing_ms=spacing, allowed_overlap=shared,
-                allowed_boundary_overlap=boundary_overlap(allowed, windows),
+                allowed_boundary_overlap=boundary_overlap(allowed, windows, continuing=stable if replacement else None),
                 denied_boundary_overlap=boundary_overlap(denied, windows),
                 denied_overlap=overlap(denied, windows), control_passed=controlled, background=native,
                 passed=controlled and native["passed"])
@@ -431,6 +450,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--report", type=Path, help="concurrent worker report")
+    mode.add_argument("--replacement-report", type=Path, help="concurrent worker report with rotating arrivals")
     mode.add_argument("--isolated-pair", type=Path, help="one standalone file with the 257 and 1025 trials")
     mode.add_argument("--isolated-turnover", type=Path, help="short fixed control followed by a replacement trial")
     for option in ("selected", "recording", "snapshot"):
@@ -450,8 +470,9 @@ def main():
         result = isolated_pair(args.isolated_pair, args.sha256)
     else:
         if not all(inputs):
-            parser.error("--report requires --selected, --recording and --snapshot")
-        result = analyze(args.report, args.sha256, *inputs)
+            parser.error("concurrent reports require --selected, --recording and --snapshot")
+        result = analyze(args.report or args.replacement_report, args.sha256, *inputs,
+                         replacement=args.replacement_report is not None)
     print(json.dumps(result, separators=(",", ":")))
     return 0 if result["passed"] else 3
 

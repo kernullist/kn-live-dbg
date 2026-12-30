@@ -1,5 +1,20 @@
 # KnLiveDbg 구현 인수인계
 
+## 2026-12-30 · Gate 0 P01/P16 · 교체 집합과 일반 KMON 동시 시험
+
+`c2e4ffc6`에서 이어갔다. [실제 장치 결과](docs/VALIDATION.md#concurrent-replacement-trials-on-2026-12-30), [실행 방법](docs/COMMAND_REFERENCE.md#concurrent-owned-replacements)과 [겹침 계산](docs/ARCHITECTURE.md#concurrent-replacement-trials)을 참조한다.
+
+- **실제 장치**에서 최대 257·1,025개 자체 대기 자식을 사용했다. 계속 참여한 193·1,017개가 6·17회차까지 모두 재방문됐고 신규 576·168개가 모두 첫 성공을 얻었다. 최저 가용 메모리 7,765·6,864 MiB, 자식 종료 769·1,185개, 장치·서비스·추적 정리를 확인했다. 과거 메모리 중단 2건은 유지한다.
+- **일반 KMON**은 두 시험 모두 초기 후보 18개가 첫 성공을 기다렸다. 최대 공백 80,094·124,485ms로 종합 종료 코드 3이다. 큰 시험에서 CID 미완료 배치 2개와 참조 누락 3건이 남았다. 전체 이미지 비교는 입증하지 않았다.
+- **모의·회귀**에서 번호 재사용과 스캔 주기 차이, 누락·순서 오류를 검사했다. 실제 기록의 메모리 복사본에서 모순 456건을 거부하고 기존 단독·동시 기록 7개를 재검사했다.
+
+### 재개 순서
+
+1. 일반 기록 12개의 초기 대기 분모를 각 배치의 보류·비교 미완료·종료 상태와 대조한다. 신원이 없는 합산 기록에서 개인별 원인을 단정하거나 종료 상태를 활성 성공으로 세지 않는다.
+2. CID 중단, 이미지 참조 보존과 대형 순회 예산, 실제 연결 교체, 100 MiB 자연 교체·슬롯 재사용 및 ASan 초기화 실패를 확인한다.
+3. [전체 계획](docs/FEATURE_PLAN.md)과 [Gate 0~4 종료 조건](docs/KnLiveDbg_full_kernel_security_design_20261106_16c34da.md#s24)에 따라 VS1~VS4, P07과 운영·독립 평가를 이어간다. Gate 0은 진행 중이다.
+
+
 ## 2026-12-30 · Gate 0 P01/P16 · 교체 집합 단독 기록 독립 검사
 
 `fe8ed05b`에서 이어갔다. [검증 결과](docs/VALIDATION.md#owned-replacement-replay-on-2026-12-30), [실행 방법](docs/COMMAND_REFERENCE.md#owned-replacement-trials)과 [분모](docs/ARCHITECTURE.md#replaying-owned-replacement-trials)를 참조한다.

@@ -40405,3 +40405,83 @@ content tests passed. Rereading the two isolated fixed trials and
 the 24, 257 and 1,025 concurrent fixed trials retained the previous
 outcomes. The three concurrent selected controls passed and the
 ordinary background requirements still failed.
+
+## Concurrent replacement trials on 2026-12-30
+
+**Local device.** On Windows x64 build 28000, ran the
+[concurrent replacement trials](COMMAND_REFERENCE.md#concurrent-owned-replacements)
+with a continuing job and one replacement job at a time. Verified
+the previously pinned test driver and WDK test signer, test boot,
+VBS status 2 and restricted owner session. The signature status
+remained `UnknownError`. This test does not establish production trust.
+Both runs started after 30 seconds of samples at or above 8 GiB free.
+The two jobs shared the prior 2 GiB hard limit and the 1,800 MiB peak
+guard by partition, with at most 257 or 1,025 active children. The
+4 GiB physical, 6 GiB commit and 200 second checks stayed enabled.
+Each replacement job exited before starting its successor. Verified
+job membership, birth times and clean child exits on the host.
+The local fixtures and encrypted artifacts remain private.
+
+Each trial used two denial rounds with the continuing children.
+Both had 256 attempted boundaries and 512 policy denials. The
+allowed session started afresh with only the continuing children.
+Each later turn admitted one new group. The independent reader
+checked both passes, the ordinary log and its byte-identical snapshot.
+
+| Roster | Rounds | Allowed pairs | Continuing first / repeat by round | Repeat events | New first / entered | Continuing / new max gap ms | New first max ms |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 257 | 10 | 1,280 | 3 / 6 | 511 | 576 / 576 | 22,781 / 5,766 | 31 |
+| 1,025 | 22 | 2,809 | 9 / 17 | 1,624 | 168 / 168 | 46,328 / 5,141 | 47 |
+
+All 193 and 1,017 continuing children obtained at least two successes.
+The minimum pauses were 5,015 and 5,031 ms. All new arrivals used
+reserved slots. Both reports recorded zero PID reuse. There were
+7,626 and 33,778 selected lookups and 25,600 and 56,180 scalar reads
+in the two allowed sessions. Both FIFO checks passed.
+
+| Roster | Overlapping scans / ms | Continuing pairs / children / repeated children | New pairs / children | New overlap ms |
+| --- | ---: | ---: | ---: | ---: |
+| 257 | 4 / 78 | 320 / 192 / 66 | 192 / 192 | 62 |
+| 1,025 | 9 / 359 | 1,208 / 834 / 361 | 72 / 72 | 313 |
+
+Direct intersection of individual milliseconds per residence
+matched all three sets of [overlap counts](ARCHITECTURE.md#concurrent-replacement-trials).
+The two local runs closed 769 and 1,185 children, respectively.
+Minimum sampled free physical memory was 7,765 and 6,864 MiB.
+The continuing job reported 93,078 and 146,906 ms through cleanup.
+The launchers verified trace closure, driver stop, service deletion
+and no matching test process. The two earlier fixed-roster memory
+interruptions remain separate.
+
+**Ordinary results.** Both selected controls passed. Both combined
+reports returned 3. Neither ordinary session produced a first success
+for any of the 18 retained initial candidates. The longest gaps
+were 80,094 and 124,485 ms. The ordinary worker recorded 34 and 12
+first successes in total and no repeats. The completed boundary
+counts also included 126 and 162 `exit_and_zero_threads` outcomes.
+The smaller run returned seven batches across seven scans. The
+larger returned nine batches across ten scans with one deadline
+after calls and two incomplete CID batches. Recording, schedule,
+CID, image progress and publication evidence reconciled. This
+does not imply all coverage requirements passed. Gate 0 remains open.
+
+Both runs published every admitted image read without a recorded
+drop. The smaller run retained 17 reads, 17 recipes and four sweep
+manifests. The larger retained 25 reads, 22 recipes and eight
+manifests. Three larger-run reads lacked a reference. No offline
+whole-image comparison was established here.
+
+**Simulation and review.** The independent time model caught a
+test assumption that only the first allowed round could overlap.
+The two periods drift and can align again. The test now intersects
+individual ticks, checks 51 cutoffs across reused ordinal banks and
+uses the measured scan start for its delayed fixture. A missing
+final group, a swapped continuing prefix, a conflicting mode and
+an incompatible control all fail. Separate in-memory replays with
+the background held fixed rejected 150 and 306 rehashed changes to
+the two selected traces. Replayed the two earlier isolated changing
+trials, both isolated fixed trials and all three concurrent fixed
+trials without changing their verdicts. The default process run
+passed 455 policy and 1,552 scheduler checks, 1,253 simulated
+batches in 27 sessions and 1,001 overlap cases. The 186 public
+content tests passed.

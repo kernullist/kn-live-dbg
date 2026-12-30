@@ -335,6 +335,16 @@ count on a rehashed copy. Require rejection. Keep these
 [results](VALIDATION.md#owned-replacement-replay-on-2026-12-30)
 separate from concurrent runs.
 
+For [concurrent replacements](COMMAND_REFERENCE.md#concurrent-owned-replacements),
+retain the two refusal rounds and all changing rounds in one selected
+trace. Verify the report hash, snapshot, recording, epoch and cutoff.
+Check the continuing FIFO across each reserved suffix. Compare distinct
+overlap counts with a direct intersection per residence, including
+repeated ordinal banks. No arrival can overlap twice as one child.
+Change the denial roster or supply a fixed report in replacement
+mode and require rejection. Keep a [separate verdict](VALIDATION.md#concurrent-replacement-trials-on-2026-12-30)
+for the ordinary worker even when all controls pass.
+
 **Closed sessions and controller tests**
 
 Reopen a closed test log with the [session reader](COMMAND_REFERENCE.md#candidate-gaps-across-a-kmon-session).

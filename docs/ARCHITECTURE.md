@@ -4188,6 +4188,28 @@ only by the number of replacements after the first new group.
 The reader cannot check individual PID or creation-time associations.
 Those checks took place in the [live fixture](VALIDATION.md#distinct-candidate-revisits-on-2026-12-29).
 
+### Concurrent replacement trials
+
+The [concurrent reader](COMMAND_REFERENCE.md#concurrent-owned-replacements)
+uses a two-round refusal control over the continuing children. Check
+its completed boundaries, policy denials and FIFO prefix before
+comparing the changing trial to the ordinary KMON recording. The
+control establishes a common order even when the first two batches
+cannot reach the end of the queue. Each trial has its own scheduler.
+The ordinary worker has a third scheduler and its own denominator.
+
+Group boundary pairs by continuing ordinal or by arrival round and
+ordinal. Count each positive intersection with a background scan
+once per pair, even across multiple scans. Compute duration separately
+for each group and for their union. Within a batch all measured pairs
+contain the comparison interval, so each nonempty subset has a single
+envelope. Group times and scan counts can overlap. A replacement
+residence has at most one pair and can never earn a repeat. A
+concurrent batch can satisfy the time overlap check while individual
+children have zero observed overlap. Millisecond intersections do
+not establish simultaneous device calls or background qualification
+of the same child.
+
 ### Hidden-process boundary service
 
 The admission queue alone does not bound the wait for an after read.

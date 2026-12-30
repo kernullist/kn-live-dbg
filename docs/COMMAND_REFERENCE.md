@@ -10863,6 +10863,38 @@ Exit 1 covers contradictory evidence or a digest mismatch. Exit 2
 covers invalid arguments. `background` is null. This mode makes no
 claim about five-second pacing or ordinary KMON candidates.
 
+<a id="concurrent-owned-replacements"></a>
+
+**Replay a concurrent replacement trial**
+
+```powershell
+python -I -B tools/analyze-owned-revisits.py --replacement-report $report --sha256 $reportHash --selected $selected --recording $recording --snapshot $snapshot
+```
+
+Use the saved SHA-256 of the worker report and the three files from
+the same closed session. The report binds the selected trace and
+both copies of the ordinary recording. Use `--report` for concurrent
+fixed rosters and `--isolated-turnover` for the standalone pair.
+
+| Continuing | Denied rounds | Allowed rounds | New per round after the first | Total new |
+| ---: | ---: | ---: | ---: | ---: |
+| 193 | 2 | 10 | 64 | 576 |
+| 1,017 | 2 | 22 | 8 | 168 |
+
+In `kn.owned_turnover.v1`, `allowed` uses the same continuing and
+arrival metrics as the isolated changing trial. The
+`allowed_boundary_overlap` totals count distinct residences.
+Read `continuing` and `later` separately. Their elapsed times and
+scans can overlap. See [the counting rules](ARCHITECTURE.md#concurrent-replacement-trials).
+
+`control_passed` requires the expected denial, FIFO order, successful
+continuing repeats and arrivals, gaps at most 60,000 ms, at least
+5,000 ms between selected batches and some positive overlap of an
+allowed batch with an ordinary scan. Exit 0 also requires the
+ordinary recording, revisit, schedule and gap checks to pass.
+Exit 3 keeps measured failures visible in the report. Exit 1
+rejects inconsistent evidence and exit 2 rejects invalid options.
+
 <a id="cid-coverage-across-scans"></a>
 
 **Check CID coverage for all process operations**
